@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""RaMRange | local iPhone Home Screen organizer. No network access."""
+import argparse, os, sys, re, plistlib, glob, tempfile, unicodedata
+from collections import Counter, defaultdict
+from pathlib import Path
+from datetime import datetime
+
+HOME=Path('/var/mobile/Library')
+STATE=HOME/'SpringBoard/IconState.plist'
+DATA=HOME/'RaMRange'
+RULES={
+'Government':'absher|أبشر|ابشر|توكلنا|tawakkalna|tawakkalna services|nafath|نفاذ|ناجز|najiz|صحتي|sehhaty|sehaty|nusuk|نسك|قوى|qiwa|gosi|تأميناتي|توكلنا خدمات|بلدي|balady|إيفاء|سدايا|zatca|زكاتي|سكني|sakani|كلنا أمن|اعتمرنا|مدرستي|مدرستي السعودية|صحتي السعودية|moi.gov.sa|gov.sa|sdaia|tawakalna',
+'Finance':'anb|anb mobile|alrajhi|الراجحي|الأهلي|alahli|snb|riyad bank|riyadbank|الرياض موبايل|alinma|الإنماء|albilad|البلاد|bank|مصرف|بنك|stcpay|stc bank|urpay|tamara|tabby|paypal|wallet|passbook|mada pay|applepay|barq|برق|مصروف|محفظة|الاستثمار|تداول|tadawul|binance|rajhi|sab mobile|sabb|gate.io|kast|الفرنسي|bsf mobile|saib|stocks',
+'Emulators':'igba|ppsspp|retroarch|dolphinios|delta emulator|provenance|happy chick|folium|ad boy|gba4ios|emurm|snes9x|3ds roms',
+'Games':'lucky luna|star wars hunters|hunters|pubg|minecraft|roblox|fortnite|candy crush|clash of|supercell|gameloft|call of duty|angry birds|sonic|ea sports|games|gamecenter|ألعاب',
+'AI':'chatgpt|openai|gemini|bard|humain chat|claude|perplexity|grok|deepseek|copilot|adobe firefly|ai dub|ai gif photo|anthropic',
+'Social':'telegram|whatsapp|instagram|snapchat|facebook|twitter|tweetie|tiktok|discord|messenger|mobilesms|facetime|signal|threads|reddit|واتساب|تيليجرام',
+'Media':'youtube|netflix|shahid|شاهد|prime video|anime slayr|anime slayer|kick|twitch|plex|infuse|ram tv|iptv|spotify|garageband|podcasts|soundcloud|music|apple.tv',
+'Photos':'image eraser|imageconverter|loopsie|photoshop|lightroom|capcut|inshot|picsart|canva|camera|mobileslideshow|imovie|snapseed',
+'Health':'huawei health|loseweightin|health|fitbit|fitness|workout|strava|weight loss',
+'Travel':'airbnb|macqueen|booking.com|flynas|flyadeal|saudia airlines|almosafer|المسافر|uber|careem|google maps|googlemaps|waze|apple.maps',
+'Shopping':'amazon shopping|amazon.mobile|noon|نون|aliexpress|shein|temu|ebay|jarir|جرير|حراج|haraj|extra stores',
+'Food':'hungerstation|جاهز|jahez|keeta|هنقرستيشن|mrsool|مرسول|talabat|toyou|starbucks|mcdonald',
+'Work':'outlook|teams|office|word|excel|powerpoint|gmail|mail|zoom|slack|onedrive|dropbox|ilovepdf|notion|mobilenotes|reminders|mobilecal|notes|calendar|pdf|aramco',
+'Education':'lingopic|duolingo|liproacademy|classroom|academy|مدرسة|تعليم|books|ibooks',
+'Developer':'github|gitlab|working copy|testflight|swift playgrounds|ish shell|a-shell|xcode',
+'Security':'adguard|ad blocker|adblock|ad block|vpn|authenticator|1password|bitwarden|passwords|wireguard',
+'Utilities':'ifiles|files|documentsapp|itorrent|geranium|ifont|giantqrcode|qr code|alkahraba|الكهرباء|hijri|ieventimer|calculator|shortcuts|mobiletimer|clock|preferences|settings|appstore|app store|weather|compass|findmy|speedtest|mystc|mobily|zain|stc|safari|chrome|firefox|translate|voicememos|measure|contacts|mobileaddressbook|magnifier|freeform'
+}
+GENRES=dict(zip(range(6000,6019),['Work','Utilities','Utilities','Travel','Sports','Social','Education','Work','Photos','News','Travel','Education','Utilities','Health','Games','Finance','Media','Education','Education']))
+GENRES.update({6020:'Health',6021:'News',6023:'Food',6024:'Shopping',6026:'Developer',6027:'Photos'})
+CATS=list(RULES)+['News','Sports','Review']
+def clean(s):
+    s=unicodedata.normalize('NFKC',s).lower()
+    return re.sub(r'[^a-z0-9\u0621-\u064a]','',s.translate(str.maketrans('إأآ','ااا')))
+def category(bid,name='',genre=0,kind=''):
+    names=[clean(name),clean(bid.split('.')[-1])]
+    raw=(name+' '+bid).lower()
+    for cat,terms in RULES.items():
+        for term in terms.split('|'):
+            t=clean(term)
+            if t in names or (len(t)>=3 and re.fullmatch(re.escape(t)+r"[0-9]+",names[0])) or (len(t)>=5 and any(t in n for n in names)) or re.search(r'(?<![a-z])'+re.escape(term)+r'(?![a-z])',raw):
+                return cat
+    if 'game' in kind.lower() or 7000<=genre<7100: return 'Games'
+    return GENRES.get(genre,'Review')
+def read(p):
+    try:
+        v=plistlib.loads(p.read_bytes())
+        return v if isinstance(v,dict) else {}
+    except Exception: return {}
+def scan():
+    apps={}
+    for pattern in ['/Applications/*.app','/var/containers/Bundle/Application/*/*.app','/var/mobile/Containers/Bundle/Application/*/*.app']:
+        for f in glob.glob(pattern):
+            p=Path(f); info=read(p/'Info.plist'); bid=info.get('CFBundleIdentifier')
+            if not bid: continue
+            meta=read(p.parent/'iTunesMetadata.plist')
+            name=info.get('CFBundleDisplayName') or meta.get('itemName') or info.get('CFBundleName') or p.stem
+            g=str(meta.get('genreId',0))
+            apps[bid]=(name,int(g) if g.isdecimal() else 0,str(info.get('LSApplicationCategoryType','')))
+    return apps
+
+def folder(x):
+    return isinstance(x,dict) and x.get('listType')=='folder'
+def pages(x):
+    a=x.get('iconLists')
+    if not isinstance(a,list) or not a or not all(isinstance(p,list) for p in a): raise ValueError('Unsupported iconLists')
+    return a
+def inventory(x):
+    out=Counter()
+    for page in pages(x):
+        for item in page:
+            if folder(item): out.update(inventory(item))
+            elif isinstance(item,str) and item: out[item]+=1
+            else: raise ValueError('Unsupported icon or widget')
+    return out
+def label(x):
+    return x.get('displayName') or x.get('defaultDisplayName') or ''
+def known(x):
+    if not folder(x): return None
+    base=re.sub(r' [0-9]+$','',str(label(x))).casefold()
+    return next((c for c in CATS if c.casefold()==base or (c=='Finance' and base in ('bank','banks'))),None)
+def plan(state,apps,custom,limit=36):
+    original=pages(state)
+    if len(original)>15 or any(len(p)>24 for p in original): raise ValueError('Unexpected grid')
+    if any(not isinstance(x,str) and not folder(x) for p in original for x in p):
+        raise ValueError('Widget or special layout detected. No changes.')
+    before=inventory(state)
+    if not before: raise ValueError('Empty screen')
+    keep=[]; groups=defaultdict(list); templates=defaultdict(list)
+    for p in original:
+        for x in p:
+            if folder(x):
+                c=known(x)
+                if not c: keep.append(x); continue
+                templates[c].append(x)
+                for row in pages(x):
+                    for b in row:
+                        if not isinstance(b,str): raise ValueError('Nested folder')
+                        groups[custom.get(b,category(b,*apps.get(b,())) if c=='Review' else c)].append(b)
+            else:
+                groups[custom.get(x,category(x,*apps.get(x,())))].append(x)
+    result=keep[:]
+    for c in CATS:
+        items=groups[c]
+        items.sort(key=lambda b:(apps.get(b,(b,))[0].casefold(),b))
+        chunks=[items[i:i+limit] for i in range(0,len(items),limit)]
+        if len(chunks)>1 and len(chunks[-1])==1: chunks[-1].insert(0,chunks[-2].pop())
+        for j,chunk in enumerate(chunks):
+            d=dict(templates[c][j]) if j<len(templates[c]) else {'listType':'folder'}
+            d['displayName']=c+(' '+str(j+1) if j else '')
+            d['iconLists']=[chunk[k:k+9] for k in range(0,len(chunk),9)]
+            result.append(d)
+    new=dict(state,iconLists=[result[i:i+24] for i in range(0,len(result),24)])
+    if len(pages(new))>15 or inventory(new)!=before: raise ValueError('Count mismatch or layout too large')
+    return new,groups,keep
+
+def save(path,old,new,data):
+    if path.is_symlink() or not path.is_file(): raise ValueError('Unexpected state path')
+    st=path.stat()
+    if st.st_uid!=os.geteuid(): raise ValueError('Use the mobile account, not root')
+    a,b=map(plistlib.loads,(old,new))
+    if inventory(a)!=inventory(b) or any(a.get(k)!=b.get(k) for k in set(a)|set(b) if k!='iconLists'):
+        raise ValueError('Apps, dock or metadata changed. Stop.')
+    data.mkdir(mode=0o700,exist_ok=True)
+    backup=data/(datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.plist')
+    with backup.open('xb') as f:
+        f.write(old); f.flush(); os.fsync(f.fileno())
+    if backup.read_bytes()!=old: raise ValueError('Backup failed')
+    print('Backup:',backup)
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        tmp=Path(f.name)
+        try:
+            os.fchmod(f.fileno(),st.st_mode&0o777)
+            if tmp.stat().st_gid!=st.st_gid: os.fchown(f.fileno(),-1,st.st_gid)
+            f.write(new); f.flush(); os.fsync(f.fileno())
+            if tmp.read_bytes()!=new or path.read_bytes()!=old: raise ValueError('Layout changed. Retry.')
+            os.replace(tmp,path)
+        finally:
+            if tmp.exists(): tmp.unlink()
+    if path.read_bytes()!=new: raise ValueError('Write not retained. Check current layout.')
+    print('File verified. Respring manually, then run ramrange --check.')
+def preview(state,apps,limit,edit):
+    custom={}
+    while True:
+        new,groups,keep=plan(state,apps,custom,limit)
+        print('RaMRange  •  Preview  |  Dock unchanged')
+        print('Kept together:',', '.join(str(label(d)) for d in keep))
+        ids=[]
+        for row in pages(new):
+            for d in row:
+                if not known(d): continue
+                entries=[b for page in pages(d) for b in page]
+                print('\n%s · %d'%(label(d),len(entries)))
+                for b in entries:
+                    ids.append(b)
+                    print('%3d  %s'%(len(ids),apps.get(b,(b,))[0]))
+        print('\n%d pages • %d folders • %d to review'%(len(pages(new)),sum(map(len,pages(new))),len(groups["Review"])))
+        if not edit: return new
+        s=input('App number to move, Enter to finish, q to cancel > ').strip()
+        if not s: return new
+        if s.lower()=='q': sys.exit(0)
+        if not s.isdecimal() or not 1<=int(s)<=len(ids): continue
+        bid=ids[int(s)-1]
+        print(bid)
+        for i,c in enumerate(CATS,1): print(i,c)
+        n=input('Category number > ').strip()
+        if n.isdecimal() and 1<=int(n)<=len(CATS): custom[bid]=CATS[int(n)-1]
+
+def main():
+    os.umask(0o077)
+    p=argparse.ArgumentParser(description='RaMRange • Preview by default')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--apply',action='store_true')
+    mode.add_argument('--restore',action='store_true')
+    mode.add_argument('--check',action='store_true')
+    mode.add_argument('--demo',action='store_true')
+    p.add_argument('--limit',type=int,choices=[9,18,27,36,45,54,63,72,81],default=36)
+    args=p.parse_args()
+    if args.demo:
+        names=['ANB Mobile','أبشر','نفاذ','STC Bank','Files','Calculator','Telegram','Lucky Luna','Hunters','iGBA','GitHub','Example']
+        apps={'demo.'+str(i):(n,0,'') for i,n in enumerate(names)}
+        preview({'iconLists':[list(apps)],'buttonBar':['demo.phone']},apps,args.limit,False)
+        return
+    raw=STATE.read_bytes(); state=plistlib.loads(raw)
+    if args.check:
+        print('Home icons:',sum(inventory(state).values()))
+        for row in pages(state):
+            print([label(x) if folder(x) else x for x in row])
+        return
+    if args.restore:
+        backups=sorted(DATA.glob('2*.plist'),reverse=True)
+        if not backups: raise ValueError('No backups')
+        for i,path in enumerate(backups,1): print(i,path.stem)
+        s=input('Backup number (Enter cancels) > ').strip()
+        if not s.isdecimal() or not 1<=int(s)<=len(backups): return
+        new=backups[int(s)-1].read_bytes()
+        confirm='RESTORE'
+    else:
+        target=preview(state,scan(),args.limit,args.apply)
+        if not args.apply: return
+        if target==state: print('Already arranged'); return
+        new=plistlib.dumps(target,fmt=plistlib.FMT_BINARY,sort_keys=False)
+        confirm='APPLY'
+    if os.geteuid()!=501 or not str(read(Path('/System/Library/CoreServices/SystemVersion.plist')).get('ProductVersion','')).startswith('15.'):
+        raise ValueError('Requires mobile user and iOS 15')
+    if not isinstance(state.get('buttonBar'),list): raise ValueError('Unrecognized dock')
+    print('Experimental. May reset layout or be overwritten by SpringBoard.')
+    if input('Type '+confirm+' to write, Enter cancels > ').strip()==confirm:
+        save(STATE,raw,new,DATA)
+if __name__=='__main__':
+    try: main()
+    except (KeyboardInterrupt,EOFError): sys.exit('Cancelled')
+    except Exception as exc: sys.exit('RaMRange: '+str(exc))
