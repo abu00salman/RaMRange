@@ -52,6 +52,34 @@ class Tests(unittest.TestCase):
             old=plistlib.dumps(a); p.write_bytes(old)
             with self.assertRaises(OSError): save(p,old,plistlib.dumps(plan(a,{},{})[0]),data,sorting=True)
             self.assertEqual(p.read_bytes(),old)
+    def test_rootfs(self):
+        with tempfile.TemporaryDirectory() as t:
+            roots=[Path(t)/'rootfs',Path(t)]
+            path=roots[0]/'private/var/mobile/Library/SpringBoard/IconState.plist'
+            path.parent.mkdir(parents=True)
+            path.write_bytes(plistlib.dumps(state(['org.anb'])))
+            (roots[0]/'var').symlink_to('private/var')
+            self.assertEqual(r['discover'](roots)[0],path)
+            version=roots[0]/'System/Library/CoreServices/SystemVersion.plist'
+            version.parent.mkdir(parents=True)
+            version.write_bytes(plistlib.dumps(dict(ProductVersion='15.4.1')))
+            self.assertEqual(r['system_version'](roots),'15.4.1')
+            app=roots[0]/'Applications/Example.app'
+            app.mkdir(parents=True)
+            (app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='org.anb')))
+            self.assertIn('org.anb',r['scan'](roots))
+    def test_distinct(self):
+        with tempfile.TemporaryDirectory() as t:
+            roots=[Path(t)/'rootfs',Path(t)]
+            for root in roots:
+                path=root/'var/mobile/Library/SpringBoard/IconState.plist'
+                path.parent.mkdir(parents=True)
+                path.write_bytes(plistlib.dumps(state(['org.anb'])))
+            with self.assertRaisesRegex(ValueError,'Multiple'): r['discover'](roots)
+    def test_missing(self):
+        with tempfile.TemporaryDirectory() as t:
+            with self.assertRaisesRegex(ValueError,'not found'): r['discover']([Path(t)])
+            self.assertFalse(list(Path(t).iterdir()))
     def test_restore(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/'state'; data=Path(t)/'backups'

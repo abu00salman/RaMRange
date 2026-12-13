@@ -1,7 +1,7 @@
 # RaMRange
 RaMRange for ios Apps Arrangement 
 
-**iPhone Home Screen organizer · RootHide · iOS 15 · 0.2.0 alpha**
+**iPhone Home Screen organizer · RootHide · iOS 15 · 0.2.1 alpha**
 
 أداة تجريبية تعمل محليًا من NewTerm. تستهدف آيفون بشبكة ٤ × ٦. لم تُختبر بعد على جهاز حقيقي. لا تظهر لها أيقونة مستقلة ولا تعمل في الخلفية.
 
@@ -10,6 +10,7 @@ RaMRange for ios Apps Arrangement
 
 | الأمر | الوظيفة |
 |---|---|
+| `ramrange --diagnose` | فحص للقراءة فقط للمسارات العادية ومسارات RootHide. يتوقف عند وجود ملفين مختلفين أو تنسيق غير مدعوم |
 | `ramrange --all` | معاينة إعادة تصنيف كل أيقونات الشاشة بما فيها محتويات المجلدات الخاصة، مع إبقاء الشريط السفلي |
 | `ramrange --all --apply` | فرز شامل بعد تأكيد APPLY. يتحقق من النسخة الاحتياطية قبل تغيير الترتيب |
 | `ramrange --undo` | اكتب UNDO للرجوع لما قبل آخر فرز ناجح بهذا الإصدار. يحفظ ترتيبك الحالي أيضًا. عند اختلاف الأيقونات أو بيانات الشاشة يتوقف |

@@ -5,9 +5,47 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from datetime import datetime
 
-HOME=Path('/var/mobile/Library')
-STATE=HOME/'SpringBoard/IconState.plist'
-DATA=HOME/'RaMRange'
+ROOTS=(Path('/rootfs'),Path('/'))
+
+def discover(roots=ROOTS,verbose=False):
+    found={}
+    errors=[]
+    for root in roots:
+        for var in ('private/var','var'):
+            path=root/var/'mobile/Library/SpringBoard/IconState.plist'
+            try:
+                st=path.stat()
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError('unexpected file type')
+                raw=path.read_bytes()
+                state=plistlib.loads(raw)
+                if not isinstance(state,dict): raise ValueError('not a dictionary')
+                if verbose:
+                    print(path, 'pages:',len(state.get('iconLists') or []),
+                          'dock:',type(state.get('buttonBar')).__name__)
+                pages(state)
+                if not isinstance(state.get('buttonBar'),list): raise ValueError('unknown dock format')
+                found.setdefault((st.st_dev,st.st_ino),(path,raw,state))
+            except FileNotFoundError:
+                if verbose:
+                    print(path,'missing')
+                    try:
+                        names=[x.name for x in path.parent.iterdir() if x.name.lower().startswith('icon') and x.suffix=='.plist']
+                        if names: print('Other icon files:',', '.join(sorted(names)[:8]))
+                    except OSError as e: print('Directory:',e.strerror)
+            except Exception as e:
+                errors.append(str(path)+' '+str(e))
+    if errors: raise ValueError('Cannot validate layout: '+' | '.join(errors))
+    if not found: raise ValueError('No accessible layout. No changes.' if verbose else 'IconState.plist not found. Run ramrange --diagnose')
+    if len(found)>1: raise ValueError('Multiple distinct layouts detected. No changes.')
+    return next(iter(found.values()))
+
+def system_version(roots=ROOTS):
+    for root in roots:
+        value=read(root/'System/Library/CoreServices/SystemVersion.plist').get('ProductVersion')
+        if value: return str(value)
+    return 'unknown'
+
 RULES={
 'Government':'absher|أبشر|ابشر|توكلنا|tawakkalna|tawakkalna services|nafath|نفاذ|ناجز|najiz|صحتي|sehhaty|sehaty|nusuk|نسك|قوى|qiwa|gosi|تأميناتي|توكلنا خدمات|بلدي|balady|إيفاء|سدايا|zatca|زكاتي|سكني|sakani|كلنا أمن|اعتمرنا|مدرستي|مدرستي السعودية|صحتي السعودية|moi.gov.sa|gov.sa|sdaia|tawakalna',
 'Finance':'anb|anb mobile|alrajhi|الراجحي|الأهلي|alahli|snb|riyad bank|riyadbank|الرياض موبايل|alinma|الإنماء|albilad|البلاد|bank|مصرف|بنك|stcpay|stc bank|urpay|tamara|tabby|paypal|wallet|passbook|mada pay|applepay|barq|برق|مصروف|محفظة|الاستثمار|تداول|tadawul|binance|rajhi|sab mobile|sabb|gate.io|kast|الفرنسي|bsf mobile|saib|stocks',
@@ -48,10 +86,18 @@ def read(p):
         v=plistlib.loads(p.read_bytes())
         return v if isinstance(v,dict) else {}
     except Exception: return {}
-def scan():
+def scan(roots=ROOTS):
     apps={}
-    for pattern in ['/Applications/*.app','/var/containers/Bundle/Application/*/*.app','/var/mobile/Containers/Bundle/Application/*/*.app']:
+    seen=set()
+    patterns=('Applications/*.app','var/containers/Bundle/Application/*/*.app','private/var/containers/Bundle/Application/*/*.app','var/mobile/Containers/Bundle/Application/*/*.app')
+    for pattern in (str(root/pat) for root in roots for pat in patterns):
         for f in glob.glob(pattern):
+            try:
+                st=os.stat(f)
+            except OSError: continue
+            key=(st.st_dev,st.st_ino)
+            if key in seen: continue
+            seen.add(key)
             p=Path(f); info=read(p/'Info.plist'); bid=info.get('CFBundleIdentifier')
             if not bid: continue
             meta=read(p.parent/'iTunesMetadata.plist')
@@ -199,6 +245,7 @@ def main():
     p.add_argument('--all',action='store_true',help='Reclassify even the contents of custom folders')
     mode.add_argument('--restore',action='store_true')
     mode.add_argument('--check',action='store_true')
+    mode.add_argument('--diagnose',action='store_true',help='Read-only check of RootHide paths and layout')
     mode.add_argument('--demo',action='store_true')
     p.add_argument('--limit',type=int,choices=[9,18,27,36,45,54,63,72,81],default=36)
     args=p.parse_args()
@@ -207,7 +254,19 @@ def main():
         apps={'demo.'+str(i):(n,0,'') for i,n in enumerate(names)}
         preview({'iconLists':[list(apps)],'buttonBar':['demo.phone']},apps,args.limit,False)
         return
-    raw=STATE.read_bytes(); state=plistlib.loads(raw)
+    if args.diagnose:
+        print('RaMRange 0.2.1 | Read only | UID',os.geteuid(),'iOS',system_version())
+    STATE,raw,state=discover(verbose=args.diagnose)
+    DATA=STATE.parent.parent/'RaMRange'
+    print('Layout:',STATE)
+    if args.diagnose:
+        counts=inventory(state)
+        apps=scan()
+        print('Pages:',len(pages(state)),'Icons:',sum(counts.values()),'Names matched:',sum(v for k,v in counts.items() if k in apps))
+        print('Directory writable:',os.access(STATE.parent,os.W_OK))
+        plan(state,apps,{},full=True)
+        print('Preview supported. No files changed.')
+        return
     if args.check:
         print('Home icons:',sum(inventory(state).values()))
         for row in pages(state):
@@ -233,7 +292,7 @@ def main():
         if target==state: print('Already arranged'); return
         new=plistlib.dumps(target,fmt=plistlib.FMT_BINARY,sort_keys=False)
         confirm='APPLY'
-    if os.geteuid()!=501 or not str(read(Path('/System/Library/CoreServices/SystemVersion.plist')).get('ProductVersion','')).startswith('15.'):
+    if os.geteuid()!=501 or not system_version().startswith('15.'):
         raise ValueError('Requires mobile user and iOS 15')
     if not isinstance(state.get('buttonBar'),list): raise ValueError('Unrecognized dock')
     print('Experimental. May reset layout or be overwritten by SpringBoard.')
