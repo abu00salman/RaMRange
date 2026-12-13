@@ -1,0 +1,45 @@
+import unittest, runpy, plistlib, tempfile
+from pathlib import Path
+r=runpy.run_path('pkg/usr/bin/ramrange')
+plan,cat,save=r['plan'],r['category'],r['save']
+def state(items):
+    return dict(iconLists=[items[i:i+24] for i in range(0,len(items),24)],buttonBar=['Phone','Safari'],version=2)
+def folder(name,items):
+    return dict(listType='folder',displayName=name,iconLists=[items])
+class Tests(unittest.TestCase):
+    def test_keywords(self):
+        for c,names in {'Finance':['ANB Mobile','anb','الراجحي','STC Bank'],'Government':['أبشر','نفاذ','توكلنا'],'Games':['Lucky Luna','Hunters'],'Security':['Gaming VPN','AdBlock Pro'],'Utilities':['Files','alkahraba1'],'Emulators':['iGBA','AD Boy'],'Review':['Unlisted']}.items():
+            for name in names: self.assertEqual(cat('sample.id',name),c,name)
+        self.assertEqual(cat('org.example.foo','',6014),'Games')
+    def test_many(self):
+        for n in [1,9,10,36,37,72,73,250,360]:
+            a=state(['games.'+str(i) for i in range(n)])
+            b=plan(a,{},{} )[0]
+            self.assertEqual(b,plan(b,{},{} )[0])
+            self.assertEqual(len(b['iconLists'][0]),(n+35)//36)
+            for d in b['iconLists'][0]:
+                self.assertLessEqual(max(map(len,d['iconLists'])),9)
+            self.assertEqual(r['inventory'](a),r['inventory'](b))
+    def test_keep_and_merge(self):
+        f=folder('Personal',['a','b'])
+        a=state([f,folder('Government',['c']),'org.nafath','x','x'])
+        b=plan(a,{},dict(x='Finance'))[0]
+        self.assertEqual(b['buttonBar'],a['buttonBar'])
+        self.assertEqual(b['iconLists'][0],[f,folder('Government',['c','org.nafath']),folder('Finance',['x','x'])])
+    def test_widget(self):
+        with self.assertRaises(ValueError): plan(state([{'widget':1}]),{},{} )
+    def test_restore(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/'state'; data=Path(t)/'backups'
+            a=state(['org.anb','org.nafath'])
+            old=plistlib.dumps(a); new=plistlib.dumps(plan(a,{},{} )[0])
+            p.write_bytes(old)
+            save(p,old,new,data)
+            self.assertEqual(p.read_bytes(),new)
+            backup=next(data.glob('*.plist'))
+            self.assertEqual(backup.read_bytes(),old)
+            with self.assertRaises(ValueError): save(p,old,new,data)
+            save(p,new,backup.read_bytes(),data)
+            self.assertEqual(p.read_bytes(),old)
+            with self.assertRaises(ValueError): save(p,old,plistlib.dumps(state(['x'])),data)
+if __name__=='__main__': unittest.main()
