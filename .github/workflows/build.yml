@@ -1,0 +1,15 @@
+name: Build RaMRange
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RaMRange-RootHide
+          path: '*.deb'
+          if-no-files-found: error
