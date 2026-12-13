@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """RaMRange | local iPhone Home Screen organizer. No network access."""
-import argparse, os, sys, re, plistlib, glob, tempfile, unicodedata
+import hashlib, argparse, os, sys, re, plistlib, glob, tempfile, unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 from datetime import datetime
@@ -80,7 +80,7 @@ def known(x):
     if not folder(x): return None
     base=re.sub(r' [0-9]+$','',str(label(x))).casefold()
     return next((c for c in CATS if c.casefold()==base or (c=='Finance' and base in ('bank','banks'))),None)
-def plan(state,apps,custom,limit=36):
+def plan(state,apps,custom,limit=36,full=False):
     original=pages(state)
     if len(original)>15 or any(len(p)>24 for p in original): raise ValueError('Unexpected grid')
     if any(not isinstance(x,str) and not folder(x) for p in original for x in p):
@@ -92,12 +92,12 @@ def plan(state,apps,custom,limit=36):
         for x in p:
             if folder(x):
                 c=known(x)
-                if not c: keep.append(x); continue
+                if not c and not full: keep.append(x); continue
                 templates[c].append(x)
                 for row in pages(x):
                     for b in row:
                         if not isinstance(b,str): raise ValueError('Nested folder')
-                        groups[custom.get(b,category(b,*apps.get(b,())) if c=='Review' else c)].append(b)
+                        groups[custom.get(b,category(b,*apps.get(b,())) if full or c=='Review' else c)].append(b)
             else:
                 groups[custom.get(x,category(x,*apps.get(x,())))].append(x)
     result=keep[:]
@@ -115,13 +115,25 @@ def plan(state,apps,custom,limit=36):
     if len(pages(new))>15 or inventory(new)!=before: raise ValueError('Count mismatch or layout too large')
     return new,groups,keep
 
-def save(path,old,new,data):
+def undo_target(data):
+    record=read(data/'last-sort.plist')
+    name=record.get('file','')
+    if not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[0-9]{6}\.plist',name):
+        raise ValueError('No recorded sort. Try --restore for older backups.')
+    raw=(data/name).read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=record.get('sha256'):
+        raise ValueError('Backup integrity check failed')
+    print('Before last sort:',name)
+    return raw
+
+def save(path,old,new,data,sorting=False):
     if path.is_symlink() or not path.is_file(): raise ValueError('Unexpected state path')
     st=path.stat()
     if st.st_uid!=os.geteuid(): raise ValueError('Use the mobile account, not root')
     a,b=map(plistlib.loads,(old,new))
     if inventory(a)!=inventory(b) or any(a.get(k)!=b.get(k) for k in set(a)|set(b) if k!='iconLists'):
         raise ValueError('Apps, dock or metadata changed. Stop.')
+    if path.read_bytes()!=old: raise ValueError('Layout changed. Retry.')
     data.mkdir(mode=0o700,exist_ok=True)
     backup=data/(datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.plist')
     with backup.open('xb') as f:
@@ -139,11 +151,22 @@ def save(path,old,new,data):
         finally:
             if tmp.exists(): tmp.unlink()
     if path.read_bytes()!=new: raise ValueError('Write not retained. Check current layout.')
+    if sorting:
+        record=dict(file=backup.name,sha256=hashlib.sha256(old).hexdigest())
+        try:
+            with tempfile.NamedTemporaryFile(dir=data,delete=False) as f:
+                marker=Path(f.name)
+                plistlib.dump(record,f)
+                f.flush(); os.fsync(f.fileno())
+            os.replace(marker,data/'last-sort.plist')
+        except OSError:
+            raise RuntimeError('Layout written but undo index failed. Use --restore with '+backup.name)
+        print('Undo this sort: ramrange --undo')
     print('File verified. Respring manually, then run ramrange --check.')
-def preview(state,apps,limit,edit):
+def preview(state,apps,limit,edit,full=False):
     custom={}
     while True:
-        new,groups,keep=plan(state,apps,custom,limit)
+        new,groups,keep=plan(state,apps,custom,limit,full)
         print('RaMRange  •  Preview  |  Dock unchanged')
         print('Kept together:',', '.join(str(label(d)) for d in keep))
         ids=[]
@@ -172,6 +195,8 @@ def main():
     p=argparse.ArgumentParser(description='RaMRange • Preview by default')
     mode=p.add_mutually_exclusive_group()
     mode.add_argument('--apply',action='store_true')
+    mode.add_argument('--undo',action='store_true',help='Restore the layout before the last successful sort')
+    p.add_argument('--all',action='store_true',help='Reclassify even the contents of custom folders')
     mode.add_argument('--restore',action='store_true')
     mode.add_argument('--check',action='store_true')
     mode.add_argument('--demo',action='store_true')
@@ -188,7 +213,12 @@ def main():
         for row in pages(state):
             print([label(x) if folder(x) else x for x in row])
         return
-    if args.restore:
+    if args.undo:
+        new=undo_target(DATA)
+        if plistlib.loads(new)==state: print('Already restored'); return
+        print('Replaces subsequent manual moves. Current layout will also be backed up.')
+        confirm='UNDO'
+    elif args.restore:
         backups=sorted(DATA.glob('2*.plist'),reverse=True)
         if not backups: raise ValueError('No backups')
         for i,path in enumerate(backups,1): print(i,path.stem)
@@ -197,7 +227,8 @@ def main():
         new=backups[int(s)-1].read_bytes()
         confirm='RESTORE'
     else:
-        target=preview(state,scan(),args.limit,args.apply)
+        if args.all: print('Full sort: custom folders will be regrouped. Dock unchanged.')
+        target=preview(state,scan(),args.limit,args.apply,args.all)
         if not args.apply: return
         if target==state: print('Already arranged'); return
         new=plistlib.dumps(target,fmt=plistlib.FMT_BINARY,sort_keys=False)
@@ -207,7 +238,7 @@ def main():
     if not isinstance(state.get('buttonBar'),list): raise ValueError('Unrecognized dock')
     print('Experimental. May reset layout or be overwritten by SpringBoard.')
     if input('Type '+confirm+' to write, Enter cancels > ').strip()==confirm:
-        save(STATE,raw,new,DATA)
+        save(STATE,raw,new,DATA,sorting=args.apply)
 if __name__=='__main__':
     try: main()
     except (KeyboardInterrupt,EOFError): sys.exit('Cancelled')

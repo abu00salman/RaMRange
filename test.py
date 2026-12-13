@@ -28,6 +28,30 @@ class Tests(unittest.TestCase):
         self.assertEqual(b['iconLists'][0],[f,folder('Government',['c','org.nafath']),folder('Finance',['x','x'])])
     def test_widget(self):
         with self.assertRaises(ValueError): plan(state([{'widget':1}]),{},{} )
+    def test_full(self):
+        a=state([folder('Personal',['org.nafath','org.anb']),folder('Games',['org.telegram'])])
+        b=plan(a,{},{},full=True)[0]
+        self.assertEqual(b,state([folder('Government',['org.nafath']),folder('Finance',['org.anb']),folder('Social',['org.telegram'])]))
+    def test_undo(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/'layout'; data=Path(t)/'history'
+            a=state([folder('Original',['org.anb','org.nafath'])])
+            old=plistlib.dumps(a); new=plistlib.dumps(plan(a,{},{},full=True)[0])
+            p.write_bytes(old)
+            save(p,old,new,data,sorting=True)
+            save(p,new,r['undo_target'](data),data)
+            self.assertEqual(p.read_bytes(),old)
+            self.assertEqual(r['undo_target'](data),old)
+            self.assertEqual(len(list(data.glob('2*.plist'))),2)
+            (data/r['read'](data/'last-sort.plist')['file']).write_bytes(b'bad')
+            with self.assertRaises(ValueError): r['undo_target'](data)
+    def test_backup_failure(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/'layout'; data=Path(t)/'blocked'; data.touch()
+            a=state(['org.anb'])
+            old=plistlib.dumps(a); p.write_bytes(old)
+            with self.assertRaises(OSError): save(p,old,plistlib.dumps(plan(a,{},{})[0]),data,sorting=True)
+            self.assertEqual(p.read_bytes(),old)
     def test_restore(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)/'state'; data=Path(t)/'backups'
