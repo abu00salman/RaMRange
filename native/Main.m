@@ -14,7 +14,12 @@ extern unsigned int getuid(void);
 #define join(a,b) [(a) stringByAppendingPathComponent:(b)]
 #define arr() [NSMutableArray new]
 #define dict() [NSMutableDictionary new]
+#include <dlfcn.h>
 @interface NSObject (RRMetadata)
++(id)actionWithReason:(NSString*)reason options:(U)options targetURL:(id)url;
++(id)sharedService;
++(id)setWithObject:(id)obj;
+-(void)sendActions:(id)actions withResult:(id)result;
 +(id)defaultWorkspace;
 -(NSArray*)allApplications;
 -(NSString*)bundleIdentifier;
@@ -95,6 +100,54 @@ static NSString *mismatch(id a,id b){
         return @"V6 • اختلاف محتوى الأيقونات أو تكرارها";
     return nil;
 }
+static NSString *folderTitle(id d){
+    if(!folder(d))return nil;
+    id name=d[@"displayName"]?:d[@"defaultDisplayName"];
+    return is(name,NSString)?name:nil;
+}
+static NSArray *contents(id d){
+    NSMutableArray *list=arr();
+    if(!folder(d))return nil;
+    for(id page in d[@"iconLists"]){
+        if(!is(page,NSArray)||[page count]>9)return nil;
+        for(id bid in page){if(!app(bid))return nil;[list addObject:bid];}
+    }
+    return list;
+}
+// A saved v0.3.3 preview may predate the ownership manifest. Only adopt a
+// category when its name was absent and all children used to be loose.
+static NSDictionary *ownership(id source,id previous,id recorded){
+    NSMutableDictionary *known=dict(),*reserved=dict(),*loose=dict(),*seen=dict();
+    BOOL migrate=!recorded&&valid(previous);
+    if(migrate)for(NSArray *page in previous[@"iconLists"])for(id x in page){
+        if(app(x))loose[x]=@1;
+        else if(folderTitle(x))reserved[[folderTitle(x) lowercaseString]]=@1;
+    }
+    for(NSArray *page in source[@"iconLists"])for(id x in page){
+        NSString *name=folderTitle(x);
+        if(!name)continue;
+        if(seen[name]){[known removeObjectForKey:name];continue;}
+        seen[name]=@1;
+        NSArray *items=contents(x);
+        if(![items count]||[items count]>36)continue;
+        if(is(recorded,NSDictionary)&&[recorded[name] isEqual:items])known[name]=items;
+        if(!migrate||reserved[[name lowercaseString]])continue;
+        BOOL ok=YES;
+        for(id bid in items)if(!loose[bid]){ok=NO;break;}
+        if(ok)known[name]=items;
+    }
+    return known;
+}
+static BOOL extensionOnly(id a,id b){
+    if([a isEqual:b])return YES;
+    if(!folder(a)||!folder(b))return NO;
+    NSMutableDictionary *copy=[a mutableCopy];copy[@"iconLists"]=b[@"iconLists"];
+    if(![copy isEqual:b])return NO;
+    NSArray *old=contents(a),*now=contents(b);
+    if(![old count]||[now count]<=[old count]||[now count]>36)return NO;
+    for(U i=0;i<[old count];i++)if(![old[i] isEqual:now[i]])return NO;
+    return YES;
+}
 static NSString *checkSort(id original,id sorted){
     NSString *reason=mismatch(original,sorted);
     if(reason)return reason;
@@ -106,7 +159,7 @@ static NSString *checkSort(id original,id sorted){
         for(id x in page)if(folder(x)){
             if(i>=[dst count])return @"V8 • صفحة مجلد مفقودة";
             NSArray *row=dst[i];
-            while(cursor<[row count]&&![x isEqual:row[cursor]])cursor++;
+            while(cursor<[row count]&&!extensionOnly(x,row[cursor]))cursor++;
             if(cursor==[row count])return @"V9 • تغيّر مجلد سابق";
             cursor++;
         }
@@ -121,6 +174,7 @@ static NSString *clean(NSString *s){
 static NSString *classify(NSString *bid,NSString *name,NSArray *rules){
     NSString *n=clean(name),*tail=clean([[bid componentsSeparatedByString:@"."] lastObject]);
     if([[bid lowercaseString] containsString:@".gov.sa."]||[[bid lowercaseString] hasPrefix:@"sa.gov."])return @"Government";
+    if([tail isEqual:@"github"]||[[bid lowercaseString] hasPrefix:@"com.github."])return @"Developer";
     for(NSArray *rule in rules)for(NSString *key in rule[1]){
         if([n isEqual:key]||[tail isEqual:key]||([key length]>=5&&([n containsString:key]||[tail containsString:key])))return rule[0];
     }
@@ -137,17 +191,17 @@ static NSDictionary *namesMap(void){
     }@catch(id err){}
     return map;
 }
-static id plan(id state,NSMutableArray *rows,NSMutableArray *stats){
+static id plan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutableArray *stats){
     NSArray *rules=[NSArray arrayWithContentsOfFile:[[NSBundle mainBundle] pathForResource:@"Rules" ofType:@"plist"]];
     if(![rules count])return nil;
     NSDictionary *names=namesMap();
     NSMutableArray *pages=arr(),*slots=arr(),*categories=arr();
     NSMutableDictionary *groups=dict(),*used=dict();
-    id hole=[NSObject new]; U kept=0,locked=0,total=0;
+    NSMutableArray *lockedPages=arr(); id hole=[NSObject new]; U kept=0,locked=0,total=0;
     for(NSArray *page in state[@"iconLists"]){
         BOOL frozen=special(page);
         if(frozen)locked++;
-        NSMutableArray *dest=arr();[pages addObject:dest];
+        NSMutableArray *dest=arr();[pages addObject:dest];if(frozen)[lockedPages addObject:dest];
         for(id x in page){
             if(folder(x)){
                 kept++;
@@ -164,7 +218,40 @@ static id plan(id state,NSMutableArray *rows,NSMutableArray *stats){
     U pos=0;
     for(NSString *cat in [categories sortedArrayUsingSelector:@selector(compare:)]){
         NSArray *items=groups[cat];U number=1;
-        for(U i=0;i<[items count];){
+        U i=0;
+        for(NSMutableArray *dest in pages){
+            // Frozen pages retain all slots. The hole marker is only used on editable pages.
+            if([lockedPages containsObject:dest])continue;
+            for(U n=0;n<[dest count]&&i<[items count];n++){
+                id existing=dest[n];
+                NSString *title=folderTitle(existing);
+                if(!title||!managed[title])continue;
+                BOOL matches=[title isEqual:cat];
+                if(!matches){
+                    I k=[[[title componentsSeparatedByString:@" "] lastObject] integerValue];
+                    matches=k>=2&&[title isEqual:fmt(@"%@ %ld",cat,k)];
+                }
+                if(!matches)continue;
+                NSArray *members=contents(existing);
+                if(![members isEqual:managed[title]]||[members count]>=36)continue;
+                NSMutableArray *inner=arr(),*labels=arr();
+                for(NSArray *page in existing[@"iconLists"])[inner addObject:[page mutableCopy]];
+                U count=[members count];
+                U stop=i+rrAppendLimit(count,[items count]-i);
+                while(i<stop){
+                    if(![inner count]||[[inner lastObject] count]>=9)[inner addObject:arr()];
+                    if([inner count]>4)break;
+                    NSString *bid=items[i++];count++;
+                    [[inner lastObject] addObject:bid];[labels addObject:names[bid]?:bid];
+                }
+                if(![labels count])continue;
+                NSMutableDictionary *d=[existing mutableCopy];d[@"iconLists"]=inner;
+                dest[n]=d;
+                [rows addObject:@[fmt(@"%@  +%lu",title,[labels count]),[labels componentsJoinedByString:@"  ·  "]]];
+            }
+        }
+        for(;i<[items count];){
+
             NSString *title=cat;
             while(used[[title lowercaseString]])title=fmt(@"%@ %lu",cat,++number);
             used[[title lowercaseString]]=@1;
@@ -187,13 +274,25 @@ static id plan(id state,NSMutableArray *rows,NSMutableArray *stats){
     }
     while([out count]>1&&![[out lastObject] count])[out removeLastObject];
     NSMutableDictionary *result=[state mutableCopy];result[@"iconLists"]=out;
-    [stats addObject:fmt(@"%lu تطبيقًا خارج المجلدات • %lu مجلدًا محفوظًا\n%lu صفحة محمية بالكامل • %lu صفحة أصلية",total,kept,locked,[state[@"iconLists"] count])];
+    [stats addObject:fmt(@"0.3.4 • %lu تطبيقًا خارج المجلدات • %lu مجلدًا محفوظًا\n%lu صفحة محمية بالكامل • %lu صفحة أصلية",total,kept,locked,[state[@"iconLists"] count])];
+    for(NSArray *page in out)for(id x in page)if(app(x)&&!special(page))return nil;
     return result;
+}
+// Device-side regression check using only in-memory fixtures.
+static BOOL verifyPlanner(void){
+    NSArray *old=@[@"a",@"b"];
+    id f=@{@"listType":@"folder",@"displayName":@"Games",@"iconLists":@[old]};
+    id more=@{@"listType":@"folder",@"displayName":@"Games",@"iconLists":@[@[@"a",@"b",@"c"]]};
+    id changed=@{@"listType":@"folder",@"displayName":@"Games",@"iconLists":@[@[@"b",@"a",@"c"]]};
+    id src=@{@"iconLists":@[@[f,@"c"]],@"buttonBar":@[@"phone"]};
+    id dst=@{@"iconLists":@[@[more]],@"buttonBar":@[@"phone"]};
+    return extensionOnly(f,more)&&!extensionOnly(f,changed)&&!checkSort(src,decode(encode(dst)))&&
+        [ownership(src,nil,@{@"Games":old})[@"Games"] isEqual:old]&&!ownership(src,src,nil)[@"Games"];
 }
 static NSString *directory(NSString *path){
     return join([[path stringByDeletingLastPathComponent] stringByDeletingLastPathComponent],@"RaMRange");
 }
-static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
+static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo,BOOL *verified){
     if(!path||![path isEqual:locate(nil)]||getuid()!=501||![[[UIDevice currentDevice] systemVersion] hasPrefix:@"15."])return @"تعذر التحقق من مسار النظام أو حساب الجهاز.";
     id prior=decode(old),proposed=decode(next);
     NSString *reason=undo?checkSort(proposed,prior):checkSort(prior,proposed);
@@ -203,6 +302,7 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
     NSString *file=join(dir,fmt(@"%.0f-%@.plist",[[NSDate date] timeIntervalSince1970],[[NSUUID UUID] UUIDString]));
     if(![old writeToFile:file options:1 error:nil]||![old isEqual:[NSData dataWithContentsOfFile:file]])return @"فشل التحقق من النسخة الاحتياطية. لم يتغير الترتيب.";
     if(![old isEqual:[NSData dataWithContentsOfFile:path]])return @"تغيّر الترتيب بعد المعاينة. أعد الفحص.";
+    NSString *indexPath=join(dir,@"Managed.plist");
     NSString *marker=join(dir,@"BeforeArrange.plist");
     NSData *previous=[NSData dataWithContentsOfFile:marker];
     if(!undo&&(![old writeToFile:marker options:1 error:nil]||![old isEqual:[NSData dataWithContentsOfFile:marker]]))return @"تعذر تجهيز التراجع.";
@@ -211,7 +311,18 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
         return @"تعذر تعديل الملف. أعد الفحص.";
     }
     if(![next isEqual:[NSData dataWithContentsOfFile:path]])return @"لم يثبت التعديل. تحقق من الشاشة.";
-    return @"تم حفظ الملف والتحقق منه. نفّذ Respring الآن ثم افحص الشاشة.";
+    @try{
+        NSDictionary *owned=ownership(prior,decode(previous),decode([NSData dataWithContentsOfFile:indexPath]));
+        NSMutableDictionary *index=dict(),*existing=dict();
+        for(NSArray *row in prior[@"iconLists"])for(id x in row)if(folderTitle(x))existing[folderTitle(x)]=@1;
+        for(NSArray *row in proposed[@"iconLists"])for(id x in row){
+            NSString *name=folderTitle(x);
+            if(name&&(owned[name]||(!undo&&!existing[name]))&&contents(x))index[name]=contents(x);
+        }
+        [encode(index) writeToFile:indexPath options:1 error:nil];
+    }@catch(id ex){}
+    *verified=YES;
+    return @"تم حفظ الملف والتحقق منه. اختر Respring ثم افتح التطبيق لفحص ما تبقّى.";
 }
 // Single-window application. Avoid depending on UIKit superclass ivar offsets.
 static NSString *status,*path;
@@ -221,10 +332,26 @@ static BOOL busy;
 @interface RRHomeController:UITableViewController
 @end
 @implementation RRHomeController
+-(void)requestRespring{
+    BOOL sent=NO;
+    @try{
+        dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices",RTLD_LAZY);
+        id action=[NSClassFromString(@"SBSRelaunchAction") actionWithReason:@"RestartRenderServer" options:4 targetURL:nil];
+        id service=[NSClassFromString(@"FBSSystemService") sharedService];
+        if(action&&service){
+            [service sendActions:[NSClassFromString(@"NSSet") setWithObject:action] withResult:nil];
+            sent=YES;
+        }
+    }@catch(id ex){}
+    status=sent?@"طُلب Respring. إذا لم تبدأ إعادة الواجهة خلال ثوانٍ، نفّذها يدويًا.":@"تعذّر طلب Respring. نفّذه من أداة الجيلبريك.";
+    [[self tableView] reloadData];
+}
 -(void)viewDidLoad{
     [super viewDidLoad];[self setTitle:@"RaMRange"];
-    status=@"اضغط هنا لمعاينة التطبيقات • 0.3.3";
+    status=@"اضغط هنا لمعاينة التطبيقات • 0.3.4";
     rows=arr();
+    [self refreshLayout];
 }
 -(void)refreshLayout{
     if(busy)return;
@@ -244,8 +371,11 @@ static BOOL busy;
                 if(!p)message=fmt(@"تعذر الوصول إلى الترتيب • حساب %u\n%@",getuid(),[report componentsJoinedByString:@"\n"]);
                 else if(!raw)message=fmt(@"تعذرت قراءة %@\n%@ (%ld)",p,[readError localizedDescription],(long)[readError code]);
                 current=decode(raw);
-                if(valid(current)){
-                    id next=plan(current,preview,summary);
+                if(valid(current)&&!verifyPlanner())message=@"V11 • تعذر التحقق من إلحاق التطبيقات";
+                else if(valid(current)){
+                    NSData *saved=[NSData dataWithContentsOfFile:join(directory(p),@"BeforeArrange.plist")];
+                    NSDictionary *managed=ownership(current,decode(saved),decode([NSData dataWithContentsOfFile:join(directory(p),@"Managed.plist")]));
+                    id next=plan(current,managed,preview,summary);
                     message=[summary firstObject]?:@"تعذرت المعاينة.";
                     if(next&&[preview count]&&![next isEqual:current]){
                         NSData *candidate=encode(next);
@@ -253,10 +383,9 @@ static BOOL busy;
                         NSString *reason=checkSort(current,restored);
                         if(!reason&&![restored isEqual:next])reason=@"V10 • المعاينة تختلف عن الملف";
                         if(reason)message=fmt(@"%@\n%@",message,reason);
-                        else {proposal=candidate;message=fmt(@"%@\nتم التحقق من ملف الترتيب • %lu مجلدًا جديدًا",message,[preview count]);}
+                        else {proposal=candidate;message=fmt(@"%@\nتم التحقق من ملف الترتيب • %lu مجلدًا جديدًا أو محدّثًا",message,[preview count]);}
                     }
                     if(!next)message=@"تعذر التحقق من محتويات الشاشة. أوقفنا الحفظ.";
-                    NSData *saved=[NSData dataWithContentsOfFile:join(directory(p),@"BeforeArrange.plist")];
                     if(saved&&![decode(saved) isEqual:current]&&!checkSort(decode(saved),current))backup=saved;
                 }else if(raw)message=fmt(@"قُرئ الملف لكن بنيته غير مدعومة • %lu بايت",(unsigned long)[raw length]);
             }@catch(id ex){message=@"تعذر تحليل الشاشة بأمان.";proposal=nil;}
@@ -269,9 +398,9 @@ static BOOL busy;
 }
 -(I)numberOfSectionsInTableView:(UITableView*)t{return [rows count]?2:1;}
 -(I)tableView:(UITableView*)t numberOfRowsInSection:(I)s{return s?[rows count]:3;}
--(NSString*)tableView:(UITableView*)t titleForHeaderInSection:(I)s{return s?@"المجلدات الجديدة":@"الشاشة الرئيسية";}
+-(NSString*)tableView:(UITableView*)t titleForHeaderInSection:(I)s{return s?@"إضافات المجلدات":@"الشاشة الرئيسية";}
 -(NSString*)tableView:(UITableView*)t titleForFooterInSection:(I)s{
-    return s?nil:@"تبقى المجلدات الحالية بمحتوياتها. قد تتغيّر أماكنها عند سد الفراغات. تبقى صفحات الويدجت والعناصر الخاصة دون فرز. لا يتغير الـ Dock.";
+    return s?nil:@"تضاف التطبيقات المتفرقة إلى مجلدات RaMRange فقط. تبقى محتويات مجلداتك الأصلية محفوظة. قد تتغيّر أماكنها عند سد الفراغات. تبقى صفحات الويدجت والعناصر الخاصة دون فرز. لا يتغير الـ Dock.";
 }
 -(UITableViewCell*)tableView:(UITableView*)t cellForRowAtIndexPath:(NSIndexPath*)idx{
     UITableViewCell *c=[[UITableViewCell alloc] initWithStyle:3 reuseIdentifier:nil];
@@ -293,10 +422,18 @@ static BOOL busy;
     UIAlertController *a=[UIAlertController alertControllerWithTitle:undo?@"استرجاع الترتيب؟":@"حفظ الترتيب الجديد؟" message:@"نسخة تجريبية. سيُحفظ ترتيبك الحالي أولًا. قد يعيد النظام ضبط الشاشة أو يتجاهل التعديل. انتظر رسالة نجاح الحفظ قبل تنفيذ Respring." preferredStyle:1];
     [a addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:1 handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:undo?@"استرجاع":@"حفظ وترتيب" style:0 handler:^(UIAlertAction *action){
-        NSString *msg=writeLayout(path,before,next,undo);
-        [self refreshLayout];
+        BOOL verified=NO;
+        NSString *msg=writeLayout(path,before,next,undo,&verified);
+        if(verified){
+            after=nil;undoData=nil;rows=arr();status=msg;[[self tableView] reloadData];
+        }else [self refreshLayout];
         UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"RaMRange" message:msg preferredStyle:1];
-        [alert addAction:[UIAlertAction actionWithTitle:@"تم" style:0 handler:nil]];
+        if(verified){
+            [alert addAction:[UIAlertAction actionWithTitle:@"Respring الآن" style:0 handler:^(UIAlertAction *a){
+                [self requestRespring];
+            }]];
+        }
+        [alert addAction:[UIAlertAction actionWithTitle:verified?@"لاحقًا":@"تم" style:1 handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
     }]];
     [self presentViewController:a animated:YES completion:nil];

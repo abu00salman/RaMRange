@@ -4,7 +4,7 @@ from PIL import Image,ImageDraw
 app=Path('mobile/Applications/RaMRange.app')
 app.mkdir(parents=True,exist_ok=True)
 config=dict(CFBundleIdentifier='com.abu00salman.ramrange',CFBundleName='RaMRange',CFBundleDisplayName='RaMRange',
- CFBundleExecutable='RaMRange',CFBundlePackageType='APPL',CFBundleVersion='304',CFBundleShortVersionString='0.3.3',
+ CFBundleExecutable='RaMRange',CFBundlePackageType='APPL',CFBundleVersion='305',CFBundleShortVersionString='0.3.4',
  CFBundleInfoDictionaryVersion='6.0',CFBundleDevelopmentRegion='ar',CFBundleLocalizations=['ar'],
  UIDeviceFamily=[1],MinimumOSVersion='15.0',UILaunchScreen={},CFBundleSupportedPlatforms=['iPhoneOS'],
  UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait'],
@@ -27,6 +27,13 @@ extra={
  'Utilities':'speedtest|clearwave|cleaner|air quality|google chrome|battery life|file manager|calculator|ترجمة google|الطقس|الحاسبة|البوصلة|قياس|الاختصارات',
  'Emulators':'delta|retro arch|provenance|manic emu|play emulator',
 }
+extra['Finance']+='|mobily pay|موبايلي باي|metamask|meem|ميم|molim|ملم|moonshot'
+extra['Games']+='|mc5|modern combat|minion rush|mortal kombat|gameloft|warnerbros'
+extra['Media']+='|mbc shahid|merlmovie|moviebox|movie box pro'
+extra['Photos']+='|motionleap|memories365'
+extra['Work']+='|mega|memopad|memo pad'
+extra['Utilities']+='|mdc0|mdcx|misakax|mobily|موبايلي|ramrange'
+extra['Developer']='github|gitlab|testflight|developer|pythonista|pyto'
 for cat,terms in extra.items():
     r['RULES'][cat]=(r['RULES'].get(cat,'')+'|'+terms).strip('|')
 rules=[[cat,[t.replace(' ','').replace('-','').replace('_','').replace('.','') for t in terms.split('|')]] for cat,terms in r['RULES'].items()]

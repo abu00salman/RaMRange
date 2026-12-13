@@ -19,6 +19,7 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 -(I)compare:(id)s; -(I)integerValue;
 @end
 @interface NSArray:NSObject
+-(BOOL)containsObject:(id)obj;
 +(instancetype)arrayWithContentsOfFile:(id)p;
 +(instancetype)arrayWithObjects:(const id[])o count:(U)n; -(U)count; -(id)objectAtIndexedSubscript:(U)i; -(id)lastObject;
 -(id)componentsJoinedByString:(id)s; -(id)sortedArrayUsingSelector:(SEL)s; -(id)firstObject;

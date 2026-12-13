@@ -13,3 +13,8 @@ static int rrEqualItems(unsigned long n, unsigned long m, void *left,void *right
     free(used);
     return ok;
 }
+static unsigned long rrAppendLimit(unsigned long current,unsigned long remaining){
+    if(current>=36)return 0;
+    unsigned long capacity=36-current;
+    return remaining<capacity?remaining:capacity;
+}
