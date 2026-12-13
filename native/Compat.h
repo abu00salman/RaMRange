@@ -11,6 +11,7 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 -(U)countByEnumeratingWithState:(void*)s objects:(id __unsafe_unretained*)o count:(U)c;
 @end
 @interface NSString:NSObject
+-(const char*)fileSystemRepresentation;
 +(instancetype)stringWithFormat:(NSString*)s,...;
 -(U)length; -(id)lowercaseString; -(id)lastPathComponent; -(id)stringByDeletingLastPathComponent;
 -(id)stringByAppendingPathComponent:(id)c; -(id)componentsSeparatedByString:(id)s;
@@ -37,7 +38,11 @@ __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 @interface NSNumber:NSObject
 +(id)numberWithUnsignedLong:(U)n; +(id)numberWithInt:(int)n; -(I)integerValue; -(U)unsignedLongValue;
 @end
+@interface NSError:NSObject
+-(NSString*)localizedDescription; -(I)code;
+@end
 @interface NSData:NSObject
++(instancetype)dataWithContentsOfFile:(id)p options:(U)o error:(NSError**)e; -(U)length;
 +(id)dataWithContentsOfFile:(id)p; -(BOOL)writeToFile:(id)p options:(U)o error:(NSError**)e;
 @end
 @interface NSPropertyListSerialization:NSObject

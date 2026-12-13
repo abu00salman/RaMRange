@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+#include <errno.h>
 #ifdef RR_CROSS
 #import "Compat.h"
 #else
@@ -24,19 +26,32 @@ static id decode(NSData *raw){
 static NSData *encode(id state){
     return [NSPropertyListSerialization dataWithPropertyList:state format:200 options:0 error:nil];
 }
-static NSString *locate(void){
-    NSString *path=nil;
-    NSDictionary *last=nil;
+static NSString *locate(NSMutableArray *report){
+    NSString *chosen=nil;
+    struct stat first={0};
+    BOOL conflict=NO;
     for(NSString *prefix in @[@"/rootfs/private/var",@"/rootfs/var",@"/private/var",@"/var"]){
         NSString *p=join(prefix,@"mobile/Library/SpringBoard/IconState.plist");
-        NSDictionary *attrs=[fm attributesOfItemAtPath:p error:nil];
-        if(!attrs) continue;
-        if(![attrs[@"NSFileType"] isEqual:@"NSFileTypeRegular"])return nil;
-        if(last&&(![last[@"NSFileSystemFileNumber"] isEqual:attrs[@"NSFileSystemFileNumber"]]||
-            ![last[@"NSFileSystemNumber"] isEqual:attrs[@"NSFileSystemNumber"]]))return nil;
-        last=attrs; if(!path)path=p;
+        struct stat st={0};
+        if(lstat([p fileSystemRepresentation],&st)!=0){
+            int code=errno;
+            NSString *why=code==ENOENT?@"غير موجود":(code==EACCES||code==EPERM)?@"رفض الوصول":@"خطأ";
+            [report addObject:fmt(@"%@ • %@ (%d)",prefix,why,code)];
+            continue;
+        }
+        if(!S_ISREG(st.st_mode)){
+            [report addObject:fmt(@"%@ • ليس ملفًا عاديًا",prefix)];
+            continue;
+        }
+        if(chosen&&(first.st_dev!=st.st_dev||first.st_ino!=st.st_ino)){
+            conflict=YES;continue;
+        }
+        if(!chosen){chosen=p;first=st;}
     }
-    return path;
+    if(conflict){
+        [report removeAllObjects];[report addObject:@"وُجد ملفان مختلفان. أوقفنا الحفظ."];return nil;
+    }
+    return chosen;
 }
 static BOOL app(id x){return is(x,NSString)&&[x length]>0;}
 static BOOL folder(id x){return is(x,NSDictionary)&&[x[@"listType"] isEqual:@"folder"]&&is(x[@"iconLists"],NSArray);}
@@ -153,7 +168,7 @@ static NSString *directory(NSString *path){
     return join([[path stringByDeletingLastPathComponent] stringByDeletingLastPathComponent],@"RaMRange");
 }
 static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
-    if(!path||![path isEqual:locate()]||getuid()!=501||![[[UIDevice currentDevice] systemVersion] hasPrefix:@"15."])return @"تعذر التحقق من مسار النظام أو حساب الجهاز.";
+    if(!path||![path isEqual:locate(nil)]||getuid()!=501||![[[UIDevice currentDevice] systemVersion] hasPrefix:@"15."])return @"تعذر التحقق من مسار النظام أو حساب الجهاز.";
     if(!compatible(decode(old),decode(next)))return @"تغيّرت الأيقونات أو بيانات الشاشة. أعد الفحص.";
     NSString *dir=directory(path);
     if(![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:@{@"NSFilePosixPermissions":@0700} error:nil])return @"تعذر إنشاء مجلد النسخ.";
@@ -180,7 +195,7 @@ static BOOL busy;
 @implementation RRHomeController
 -(void)viewDidLoad{
     [super viewDidLoad];[self setTitle:@"RaMRange"];
-    status=@"اضغط هنا لمعاينة التطبيقات • 0.3.1";
+    status=@"اضغط هنا لمعاينة التطبيقات • 0.3.2";
     rows=arr();
 }
 -(void)refreshLayout{
@@ -194,8 +209,12 @@ static BOOL busy;
             NSString *message=@"تعذر تحديد ملف واحد لترتيب الشاشة. لم يتم تعديل أي شيء.";
             NSData *proposal=nil,*backup=nil;
             @try{
-                p=locate();
-                raw=p?[NSData dataWithContentsOfFile:p]:nil;
+                NSMutableArray *report=arr();
+                p=locate(report);
+                NSError *readError=nil;
+                raw=p?[NSData dataWithContentsOfFile:p options:0 error:&readError]:nil;
+                if(!p)message=fmt(@"تعذر الوصول إلى الترتيب • حساب %u\n%@",getuid(),[report componentsJoinedByString:@"\n"]);
+                else if(!raw)message=fmt(@"تعذرت قراءة %@\n%@ (%ld)",p,[readError localizedDescription],(long)[readError code]);
                 current=decode(raw);
                 if(valid(current)){
                     id next=plan(current,preview,summary);
@@ -204,7 +223,7 @@ static BOOL busy;
                     if(!next)message=@"تعذر التحقق من محتويات الشاشة. أوقفنا الحفظ.";
                     NSData *saved=[NSData dataWithContentsOfFile:join(directory(p),@"BeforeArrange.plist")];
                     if(saved&&![decode(saved) isEqual:current]&&compatible(current,decode(saved)))backup=saved;
-                }else if(raw)message=@"تنسيق ترتيب الشاشة غير مدعوم.";
+                }else if(raw)message=fmt(@"قُرئ الملف لكن بنيته غير مدعومة • %lu بايت",(unsigned long)[raw length]);
             }@catch(id ex){message=@"تعذر تحليل الشاشة بأمان.";proposal=nil;}
             dispatch_async(dispatch_get_main_queue(),^{
                 busy=NO;path=p;before=raw;after=proposal;undoData=backup;

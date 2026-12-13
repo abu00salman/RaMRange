@@ -13,8 +13,15 @@ for i in range(struct.unpack_from('<I',b,16)[0]):
     if cmd==0x32:assert struct.unpack_from('<II',b,o+8)==(2,15<<16)
     o+=n
 assert len(b)==offset+size
-cd=b[offset+20:]
+_,_,slots,_,start,_,x,_,d=struct.unpack_from('>9I',b,offset)
+assert slots==3
+cd=b[offset+start:offset+x]
+xml=b[offset+x:offset+d]
+der=b[offset+d:]
+assert plistlib.loads(xml[8:])==plistlib.loads(Path('native/Access.plist').read_bytes())
 h=struct.unpack_from('>I',cd,16)[0]
+assert cd[h-224:h-192]==hashlib.sha256(der).digest()
+assert cd[h-160:h-128]==hashlib.sha256(xml).digest()
 assert cd[h-32:h]==hashlib.sha256(info).digest()
 assert cd[h:]==b''.join(hashlib.sha256(b[:offset][k:k+4096]).digest() for k in range(0,offset,4096))
 for scale in [2,3]:assert Image.open(base/f'Icon60@{scale}x.png').size==(60*scale,)*2
