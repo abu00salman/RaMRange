@@ -349,7 +349,7 @@ static id buildPlan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutabl
     }
     while([out count]>1&&![[out lastObject] count])[out removeLastObject];
     NSMutableDictionary *result=[state mutableCopy];result[@"iconLists"]=out;
-    [stats addObject:fmt(@"0.4.0 • %lu تطبيقًا خارج المجلدات • %lu مجلدًا محفوظًا\n%lu صفحة محمية بالكامل • %lu صفحة أصلية",total,kept,locked,[state[@"iconLists"] count])];
+    [stats addObject:fmt(@"0.5.0 • %lu تطبيقًا خارج المجلدات • %lu مجلدًا محفوظًا\n%lu صفحة محمية بالكامل • %lu صفحة أصلية",total,kept,locked,[state[@"iconLists"] count])];
     for(NSArray *page in out)for(id x in page)if(app(x)&&!special(page))return nil;
     NSMutableDictionary *guard=[state mutableCopy];guard[@"iconLists"]=retained;
     if(mismatch(state,result)||protectedFolders(guard,result))return nil;
@@ -387,6 +387,8 @@ static BOOL verifyPlanner(void){
 static NSString *directory(NSString *path){
     return join([[path stringByDeletingLastPathComponent] stringByDeletingLastPathComponent],@"RaMRange");
 }
+#include "Favorites.h"
+#include "Restart.h"
 static BOOL canUndo(NSString *p,id original,id current){
     if(mismatch(original,current))return NO;
     id receipt=decode([NSData dataWithContentsOfFile:join(directory(p),@"ReviewReceipt.plist")]);
@@ -401,7 +403,7 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo,B
         NSString *base=directory(path);
         id saved=decode([NSData dataWithContentsOfFile:join(base,@"BeforeArrange.plist")]);
         NSDictionary *managed=ownership(prior,saved,decode([NSData dataWithContentsOfFile:join(base,@"Managed.plist")]));
-        if(![plan(prior,managed,arr(),arr()) isEqual:proposed])return @"V12 • تغيّرت التصنيفات. أعد المعاينة.";
+        if(![pinPlan(prior,managed,arr(),arr(),favorites,NO) isEqual:proposed])return @"V12 • تغيّرت التصنيفات. أعد المعاينة.";
     }
     if(!reason&&undo&&!canUndo(path,proposed,prior))return @"تعذر تأكيد نسخة الاسترجاع.";
     if(reason)return reason;
@@ -412,7 +414,7 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo,B
     if(![old isEqual:[NSData dataWithContentsOfFile:path]])return @"تغيّر الترتيب بعد المعاينة. أعد الفحص.";
     if(!undo){
         NSString *receiptPath=join(dir,@"ReviewReceipt.plist");
-        NSData *receipt=encode(@{@"before":prior,@"after":proposed});
+        NSData *receipt=encode(@{@"before":prior,@"after":proposed,@"favorites":favorites?:arr(),@"previousFavorites":savedPins(path,prior)});
         if(![receipt writeToFile:receiptPath options:1 error:nil]||![receipt isEqual:[NSData dataWithContentsOfFile:receiptPath]])return @"تعذر تثبيت سجل الاسترجاع.";
     }
     NSString *indexPath=join(dir,@"Managed.plist");
@@ -434,6 +436,13 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo,B
         }
         [encode(index) writeToFile:indexPath options:1 error:nil];
     }@catch(id ex){}
+    if(undo){
+        id receipt=decode([NSData dataWithContentsOfFile:join(dir,@"ReviewReceipt.plist")]);
+        if(is(receipt,NSDictionary)&&[receipt[@"before"] isEqual:proposed]){
+            favorites=receipt[@"previousFavorites"]?:arr();
+            [encode(@{@"favorites":favorites}) writeToFile:join(dir,@"ReviewReceipt.plist") options:1 error:nil];
+        }else favorites=arr();
+    }
     *verified=YES;
     return @"تم حفظ الملف والتحقق منه. اختر Respring ثم افتح التطبيق لفحص ما تبقّى.";
 }
@@ -442,27 +451,78 @@ static NSString *status,*path;
 static NSData *before,*after,*undoData;
 static NSArray *rows;
 static BOOL busy;
+#include "PageUI.h"
 @interface RRHomeController:UITableViewController
 @end
 @implementation RRHomeController
 -(void)requestRespring{
-    BOOL sent=NO;
-    @try{
-        dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",RTLD_LAZY);
-        dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices",RTLD_LAZY);
-        id action=[NSClassFromString(@"SBSRelaunchAction") actionWithReason:@"RestartRenderServer" options:4 targetURL:nil];
-        id service=[NSClassFromString(@"FBSSystemService") sharedService];
-        if(action&&service){
-            [service sendActions:[NSClassFromString(@"NSSet") setWithObject:action] withResult:nil];
-            sent=YES;
+    if(busy)return;
+    busy=YES;status=@"جارٍ طلب إعادة تشغيل الواجهة…";[[self tableView] reloadData];
+    dispatch_async(dispatch_get_global_queue(0,0),^{
+        @autoreleasepool{
+            NSString *result=restartInterface();
+            dispatch_async(dispatch_get_main_queue(),^{busy=NO;status=result;[[self tableView] reloadData];});
         }
-    }@catch(id ex){}
-    status=sent?@"طُلب Respring. إذا لم تبدأ إعادة الواجهة خلال ثوانٍ، نفّذها يدويًا.":@"تعذّر طلب Respring. نفّذه من أداة الجيلبريك.";
+    });
+}
+-(void)pickerStatus{
+    [self setTitle:fmt(@"الأولى • %lu / 20",[draft count])];
     [[self tableView] reloadData];
+}
+-(void)exitDetails{
+    BOOL edited=mode==1&&![draft isEqual:favorites];
+    if(mode==1)favorites=[draft copy];
+    mode=0;
+    [searchControl resignFirstResponder];searchControl=nil;
+    [[self tableView] setTableHeaderView:nil];
+    [[self navigationItem] setRightBarButtonItem:nil];[self setTitle:@"RaMRange"];
+    if(edited){after=nil;[self refreshLayout];}
+    else [[self tableView] reloadData];
+}
+-(void)openDetails:(I)kind{
+    if(!before||busy)return;
+    mode=kind;
+    id button=[[NSClassFromString(@"UIBarButtonItem") alloc] initWithTitle:kind==1?@"معاينة":@"تم" style:2 target:self action:@selector(exitDetails)];
+    [[self navigationItem] setRightBarButtonItem:button];
+    if(kind==1){
+        prepareCatalog(decode(before));draft=[favorites mutableCopy];
+        CGRect b=[[self tableView] bounds];b.size.height=52;
+        searchControl=[[NSClassFromString(@"UISearchBar") alloc] initWithFrame:b];
+        [searchControl setPlaceholder:@"ابحث بالاسم أو المعرّف"];[searchControl setDelegate:self];
+        [[self tableView] setTableHeaderView:searchControl];[[self tableView] setKeyboardDismissMode:1];
+        [self pickerStatus];
+    }else{
+        overview=decode(after?:before)[@"iconLists"];
+        [self setTitle:after?@"بعد الترتيب":@"الصفحات الحالية"];
+        [[self tableView] reloadData];
+    }
+}
+-(void)searchBarSearchButtonClicked:(id)bar{[bar resignFirstResponder];}
+-(void)searchBar:(id)bar textDidChange:(NSString*)query{
+    NSMutableArray *hits=arr();
+    for(id bid in catalog)if(![query length]||[[appTitle(bid) lowercaseString] containsString:[query lowercaseString]]||[[bid lowercaseString] containsString:[query lowercaseString]])[hits addObject:bid];
+    filtered=hits;[[self tableView] reloadData];
+}
+-(void)choose:(NSIndexPath*)idx{
+    U row=[idx row];
+    if([idx section]==0){
+        if(row==0){for(id bid in suggested())if([draft count]<20&&![draft containsObject:bid])[draft addObject:bid];}
+        else [draft removeAllObjects];
+    }else{
+        id bid=[idx section]==1?draft[row]:filtered[row];
+        if([draft containsObject:bid])[draft removeObject:bid];
+        else if([draft count]<20)[draft addObject:bid];
+        else{
+            UIAlertController *a=[UIAlertController alertControllerWithTitle:@"اكتملت الصفوف الخمسة" message:@"اضغط تطبيقًا محددًا لإزالته ثم اختر بديله." preferredStyle:1];
+            [a addAction:[UIAlertAction actionWithTitle:@"تم" style:0 handler:nil]];
+            [self presentViewController:a animated:YES completion:nil];return;
+        }
+    }
+    [self pickerStatus];
 }
 -(void)viewDidLoad{
     [super viewDidLoad];[self setTitle:@"RaMRange"];
-    status=@"اضغط هنا لمعاينة التطبيقات • 0.4.0";
+    status=@"اضغط هنا لمعاينة التطبيقات • 0.5.0";
     rows=arr();
     [self refreshLayout];
 }
@@ -484,22 +544,25 @@ static BOOL busy;
                 if(!p)message=fmt(@"تعذر الوصول إلى الترتيب • حساب %u\n%@",getuid(),[report componentsJoinedByString:@"\n"]);
                 else if(!raw)message=fmt(@"تعذرت قراءة %@\n%@ (%ld)",p,[readError localizedDescription],(long)[readError code]);
                 current=decode(raw);
-                if(valid(current)&&!mailFixture())message=@"V13 • فشل اختبار البريد. تم إيقاف الحفظ.";
+                if(valid(current)&&!pinFixture())message=@"V14 • فشل اختبار الصفحة الأولى";
+                else if(valid(current)&&!mailFixture())message=@"V13 • فشل اختبار البريد. تم إيقاف الحفظ.";
                 else if(valid(current)&&!verifyPlanner())message=@"V11 • تعذر التحقق من إلحاق التطبيقات";
                 else if(valid(current)){
                     NSData *saved=[NSData dataWithContentsOfFile:join(directory(p),@"BeforeArrange.plist")];
                     NSDictionary *managed=ownership(current,decode(saved),decode([NSData dataWithContentsOfFile:join(directory(p),@"Managed.plist")]));
-                    id next=plan(current,managed,preview,summary);
+                    if(!favoritesLoaded){favorites=savedPins(p,current);favoritesLoaded=YES;}
+                    displayNames=namesMap(dict());
+                    id next=pinPlan(current,managed,preview,summary,favorites,NO);
                     message=[summary count]?[summary componentsJoinedByString:@"\n"]:@"تعذرت المعاينة.";
-                    if(next&&[preview count]&&![next isEqual:current]){
+                    if(next&&![next isEqual:current]){
                         NSData *candidate=encode(next);
                         id restored=decode(candidate);
                         NSString *reason=mismatch(current,restored);
                         if(!reason&&![restored isEqual:next])reason=@"V10 • المعاينة تختلف عن الملف";
                         if(reason)message=fmt(@"%@\n%@",message,reason);
-                        else {proposal=candidate;message=fmt(@"%@\nتم التحقق من ملف الترتيب • %lu مجلدًا جديدًا أو محدّثًا",message,[preview count]);}
+                        else {proposal=candidate;message=fmt(@"%@\nتم التحقق من الترتيب • %lu صفحات",message,[next[@"iconLists"] count]);}
                     }
-                    if(!next)message=@"تعذر التحقق من محتويات الشاشة. أوقفنا الحفظ.";
+                    if(!next)message=[summary firstObject]?:@"تعذر التحقق من محتويات الشاشة. أوقفنا الحفظ.";
                     if(saved&&![decode(saved) isEqual:current]&&canUndo(p,decode(saved),current))backup=saved;
                 }else if(raw)message=fmt(@"قُرئ الملف لكن بنيته غير مدعومة • %lu بايت",(unsigned long)[raw length]);
             }@catch(id ex){message=@"تعذر تحليل الشاشة بأمان.";proposal=nil;}
@@ -510,36 +573,68 @@ static BOOL busy;
         }
     });
 }
--(I)numberOfSectionsInTableView:(UITableView*)t{return [rows count]?2:1;}
--(I)tableView:(UITableView*)t numberOfRowsInSection:(I)s{return s?[rows count]:3;}
--(NSString*)tableView:(UITableView*)t titleForHeaderInSection:(I)s{return s?@"المجلد المقترح • التطبيق ومصدره وسبب الاختيار":@"الشاشة الرئيسية";}
+-(I)numberOfSectionsInTableView:(UITableView*)t{
+    if(mode==1)return 3;
+    if(mode==2)return [overview count];
+    return [rows count]?2:1;
+}
+-(I)tableView:(UITableView*)t numberOfRowsInSection:(I)s{
+    if(mode==1)return s==0?2:(s==1?[draft count]:[filtered count]);
+    if(mode==2)return ([overview[s] count]+3)/4;
+    return s?[rows count]:5;
+}
+-(double)tableView:(UITableView*)t heightForRowAtIndexPath:(NSIndexPath*)idx{return mode==2?68.0:-1.0;}
+-(NSString*)tableView:(UITableView*)t titleForHeaderInSection:(I)s{
+    if(mode==1)return (@[@"الاختيار حسب ترتيب الضغط",@"المفضلة • اضغط للإزالة",@"تطبيقات الشاشة ومجلداتها"])[s];
+    if(mode==2)return fmt(@"صفحة %ld • %lu عنصرًا",s+1,[overview[s] count]);
+    return s?@"المجلد المقترح • التطبيق ومصدره وسبب الاختيار":@"الشاشة الرئيسية";
+}
 -(NSString*)tableView:(UITableView*)t titleForFooterInSection:(I)s{
-    return s?nil:@"نراجع مجلدات RaMRange ونضيف تطبيقات Apple إلى نهاية مجلد Apple. لا ننقل شيئًا من مجلداتك الخاصة. قد تتغيّر أماكنها عند سد الفراغات. تبقى صفحات الويدجت والعناصر الخاصة دون فرز. لا يتغير الـ Dock.";
+    if(mode==1)return s==0?@"اختر حتى 20 تطبيقًا. لتغيير مكان تطبيق، أزله ثم أعد اختياره. تفريغ الاختيارات يعيد الفرز العادي عند الحفظ.":nil;
+    if(mode==2)return nil;
+    return s?nil:@"تنتقل اختياراتك من مجلداتها إلى الصفحة الأولى. نرتّب باقي المجلدات في الصفحات التالية. لا يتغيّر الشريط السفلي.";
 }
 -(UITableViewCell*)tableView:(UITableView*)t cellForRowAtIndexPath:(NSIndexPath*)idx{
+    if(mode==2)return gridRow([idx section],[idx row],t);
     UITableViewCell *c=[[UITableViewCell alloc] initWithStyle:3 reuseIdentifier:nil];
     U i=[idx row];BOOL detail=[idx section]!=0;
-    NSArray *titles=@[@"فحص ومعاينة",@"تطبيق التصنيفات",@"استرجاع الترتيب السابق"];
-    NSArray *sub=@[status?:@"",after?@"نسخة احتياطية تلقائية قبل الحفظ":@"لا يوجد ترتيب جاهز للحفظ",undoData?@"العودة لما قبل آخر ترتيب":@"لا توجد نسخة متوافقة من الواجهة"];
+    if(mode==1){
+        if(!detail){
+            [[c textLabel] setText:i?@"تفريغ الاختيارات":@"إكمال باقتراحات يومية"];
+            [[c textLabel] setTextColor:[UIColor systemBlueColor]];
+        }else{
+            id bid=[idx section]==1?draft[i]:filtered[i];
+            BOOL chosen=[draft containsObject:bid];
+            [[c textLabel] setText:chosen?fmt(@"%lu • %@",[draft indexOfObject:bid]+1,appTitle(bid)):appTitle(bid)];
+            [[c detailTextLabel] setText:fmt(@"%@ • %@",origins[bid]?:@"",bid)];
+            if(chosen)[c setAccessoryType:3];
+        }
+        return c;
+    }
+    NSArray *titles=@[@"فحص ومعاينة",@"اختيار تطبيقات الصفحة الأولى",@"نظرة على كل صفحة",@"حفظ الترتيب",@"استرجاع الترتيب السابق"];
+    NSArray *sub=@[status?:@"",fmt(@"%lu من 20 • خمسة صفوف × أربعة",[favorites count]),after?@"معاينة الصفحات المقترحة":@"عرض ترتيب الشاشة الحالي",after?@"نسخة احتياطية قبل الحفظ":@"لا يوجد تغيير جاهز للحفظ",undoData?@"العودة لما قبل آخر ترتيب":@"لا توجد نسخة متوافقة"];
     [[c textLabel] setText:detail?rows[i][0]:titles[i]];
     [[c detailTextLabel] setText:detail?rows[i][1]:sub[i]];
-    [[c detailTextLabel] setNumberOfLines:0];
-    [[c textLabel] setNumberOfLines:0];
-    [[c imageView] setImage:[UIImage systemImageNamed:detail?@"folder.fill":(@[@"arrow.clockwise",@"square.grid.2x2.fill",@"arrow.uturn.backward.circle.fill"])[i]]];
-    if(!detail&&(!i||(i==1?after:undoData)))[[c textLabel] setTextColor:[UIColor systemBlueColor]];
+    [[c detailTextLabel] setNumberOfLines:0];[[c textLabel] setNumberOfLines:0];
+    [[c imageView] setImage:[UIImage systemImageNamed:detail?@"folder.fill":(@[@"arrow.clockwise",@"star.fill",@"square.grid.2x2",@"checkmark.circle.fill",@"arrow.uturn.backward.circle.fill"])[i]]];
+    if(!detail&&(i<3||(i==3?after:undoData)))[[c textLabel] setTextColor:[UIColor systemBlueColor]];
+    if(!detail&&(i==1||i==2))[c setAccessoryType:1];
     return c;
 }
 -(void)tableView:(UITableView*)t didSelectRowAtIndexPath:(NSIndexPath*)idx{
-    [t deselectRowAtIndexPath:idx animated:YES];if(busy||[idx section])return;
+    [t deselectRowAtIndexPath:idx animated:YES];if(busy||mode==2)return;
+    if(mode==1){[self choose:idx];return;}
+    if([idx section])return;
+    if([idx row]==1||[idx row]==2){[self openDetails:[idx row]];return;}
     if(![idx row]){[self refreshLayout];return;}
-    BOOL undo=[idx row]==2;NSData *next=undo?undoData:after;if(!next)return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:undo?@"استرجاع الترتيب؟":@"اعتماد التصنيفات المعروضة؟" message:@"تأكد من المجلدات المقترحة قبل المتابعة. سيُحفظ ترتيبك الحالي أولًا. قد يعيد النظام ضبط الشاشة أو يتجاهل التعديل. انتظر رسالة نجاح الحفظ قبل تنفيذ Respring." preferredStyle:1];
+    BOOL undo=[idx row]==4;NSData *next=undo?undoData:after;if(!next)return;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:undo?@"استرجاع الترتيب؟":@"اعتماد التصنيفات المعروضة؟" message:@"ستنتقل التطبيقات المختارة من مجلداتها إلى الصفحة الأولى. راجع المعاينة قبل المتابعة. سيُحفظ ترتيبك الحالي أولًا. قد يعيد النظام ضبط الشاشة أو يتجاهل التعديل. انتظر رسالة نجاح الحفظ قبل تنفيذ Respring." preferredStyle:1];
     [a addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:1 handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:undo?@"استرجاع":@"حفظ وترتيب" style:0 handler:^(UIAlertAction *action){
         BOOL verified=NO;
         NSString *msg=writeLayout(path,before,next,undo,&verified);
         if(verified){
-            after=nil;undoData=nil;rows=arr();status=msg;[[self tableView] reloadData];
+            before=next;after=nil;undoData=nil;rows=arr();status=msg;[[self tableView] reloadData];
         }else [self refreshLayout];
         UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"RaMRange" message:msg preferredStyle:1];
         if(verified){

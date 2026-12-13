@@ -18,3 +18,7 @@ static unsigned long rrAppendLimit(unsigned long current,unsigned long remaining
     unsigned long capacity=36-current;
     return remaining<capacity?remaining:capacity;
 }
+static unsigned long rrPageForFolder(unsigned long index){return 1+index/24;}
+static int rrFitsHome(unsigned long favoritesCount,unsigned long folderCount){
+    return favoritesCount>0 && favoritesCount<=20 && folderCount<=14*24;
+}

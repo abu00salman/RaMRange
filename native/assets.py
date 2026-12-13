@@ -4,7 +4,7 @@ from PIL import Image,ImageDraw
 app=Path('mobile/Applications/RaMRange.app')
 app.mkdir(parents=True,exist_ok=True)
 config=dict(CFBundleIdentifier='com.abu00salman.ramrange',CFBundleName='RaMRange',CFBundleDisplayName='RaMRange',
- CFBundleExecutable='RaMRange',CFBundlePackageType='APPL',CFBundleVersion='400',CFBundleShortVersionString='0.4.0',
+ CFBundleExecutable='RaMRange',CFBundlePackageType='APPL',CFBundleVersion='500',CFBundleShortVersionString='0.5.0',
  CFBundleInfoDictionaryVersion='6.0',CFBundleDevelopmentRegion='ar',CFBundleLocalizations=['ar'],
  UIDeviceFamily=[1],MinimumOSVersion='15.0',UILaunchScreen={},CFBundleSupportedPlatforms=['iPhoneOS'],
  UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait'],

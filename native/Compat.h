@@ -1,6 +1,6 @@
 // Minimal arm64 declarations for cross-building without an Apple SDK.
 typedef unsigned long U; typedef long I; typedef _Bool BOOL;
-typedef struct{double x,y,w,h;} CGRect;
+typedef struct{struct{double x,y;} origin; struct{double width,height;} size;} CGRect;
 #define nil ((id)0)
 #define YES 1
 #define NO 0
@@ -123,3 +123,30 @@ extern dispatch_queue_t dispatch_get_global_queue(long,unsigned long);
 extern void dispatch_async(dispatch_queue_t,void(^)(void));
 extern char _dispatch_main_q;
 #define dispatch_get_main_queue() (&_dispatch_main_q)
+@interface NSObject (RRControls)
+-(id)navigationItem;
+-(void)setRightBarButtonItem:(id)b;
+-(instancetype)initWithTitle:(NSString*)s style:(I)style target:(id)t action:(SEL)sel;
+-(instancetype)initWithFrame:(CGRect)rect;
+-(void)setTableHeaderView:(id)v;
+-(void)setDelegate:(id)d;
+-(void)setPlaceholder:(id)p;
+-(void)setTextAlignment:(I)a;
+-(void)setFont:(id)f;
++(id)systemFontOfSize:(double)size weight:(double)weight;
+-(void)setAutoresizingMask:(U)m;
+-(void)setDistribution:(I)i;
+-(void)addArrangedSubview:(id)v;
+-(void)addSubview:(id)v;
+-(UIView*)contentView;
+-(CGRect)bounds;
+-(void)setSelectionStyle:(I)s;
+-(void)removeObject:(id)o;
+-(U)indexOfObject:(id)o;
+-(NSArray*)sortedArrayUsingComparator:(I(^)(id,id))c;
+-(I)localizedCaseInsensitiveCompare:(NSString*)s;
+-(NSString*)bundlePath;
+-(void)setAccessoryType:(I)t;
+-(void)setKeyboardDismissMode:(I)m;
+-(BOOL)resignFirstResponder;
+@end
