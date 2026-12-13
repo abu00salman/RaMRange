@@ -16,6 +16,7 @@ extern unsigned int getuid(void);
 #define dict() [NSMutableDictionary new]
 #include <dlfcn.h>
 @interface NSObject (RRMetadata)
+-(id)valueForKey:(NSString*)key;
 +(id)actionWithReason:(NSString*)reason options:(U)options targetURL:(id)url;
 +(id)sharedService;
 +(id)setWithObject:(id)obj;
@@ -148,9 +149,7 @@ static BOOL extensionOnly(id a,id b){
     for(U i=0;i<[old count];i++)if(![old[i] isEqual:now[i]])return NO;
     return YES;
 }
-static NSString *checkSort(id original,id sorted){
-    NSString *reason=mismatch(original,sorted);
-    if(reason)return reason;
+static NSString *protectedFolders(id original,id sorted){
     NSArray *src=original[@"iconLists"],*dst=sorted[@"iconLists"];
     for(U i=0;i<[src count];i++){
         NSArray *page=src[i];
@@ -166,39 +165,88 @@ static NSString *checkSort(id original,id sorted){
     }
     return nil;
 }
+static NSString *checkSort(id original,id sorted){
+    return mismatch(original,sorted)?:protectedFolders(original,sorted);
+}
 static NSString *clean(NSString *s){
     s=[s lowercaseString];
     for(NSString *x in @[@" ",@"-",@"_",@"."])s=[s stringByReplacingOccurrencesOfString:x withString:@""];
     return s;
 }
-static NSString *classify(NSString *bid,NSString *name,NSArray *rules){
-    NSString *n=clean(name),*tail=clean([[bid componentsSeparatedByString:@"."] lastObject]);
-    if([[bid lowercaseString] containsString:@".gov.sa."]||[[bid lowercaseString] hasPrefix:@"sa.gov."])return @"Government";
-    if([tail isEqual:@"github"]||[[bid lowercaseString] hasPrefix:@"com.github."])return @"Developer";
-    for(NSArray *rule in rules)for(NSString *key in rule[1]){
-        if([n isEqual:key]||[tail isEqual:key]||([key length]>=5&&([n containsString:key]||[tail containsString:key])))return rule[0];
+static BOOL categoryTitle(NSString *title,NSString *base){
+    if([title isEqual:base])return YES;
+    if([base isEqual:@"Apple"]&&([[clean(title) stringByReplacingOccurrencesOfString:@"" withString:@""] isEqual:@"apple"]||[title isEqual:@"آبل"]))return YES;
+    I k=[[[title componentsSeparatedByString:@" "] lastObject] integerValue];
+    return k>=2&&[title isEqual:fmt(@"%@ %ld",base,k)];
+}
+static NSDictionary *resource(NSString *name){
+    return [NSDictionary dictionaryWithContentsOfFile:[[NSBundle mainBundle] pathForResource:name ofType:@"plist"]];
+}
+static NSString *classify(NSString *bid,NSString *name,NSArray *rules,NSDictionary *ids,NSDictionary *genres,NSMutableDictionary *why){
+    if(ids[bid]){
+        why[bid]=fmt(@"معرّف مطابق • %@",bid);
+        return ids[bid];
     }
+    if([bid hasPrefix:@"sa.gov."]){
+        why[bid]=@"نطاق حكومي سعودي";
+        return @"Government";
+    }
+    if(genres[bid]){
+        why[bid]=@"فئة التطبيق المحلية";
+        return genres[bid];
+    }
+    NSString *n=clean(name);
+    if([n length]>=3&&![n isEqual:@"mail"]&&![n isEqual:@"files"]&&![n isEqual:@"apple"]){
+        for(NSArray *rule in rules)if([rule[1] containsObject:n]){
+            why[bid]=@"تطابق الاسم فقط • راجع الاقتراح";
+            return rule[0];
+        }
+    }
+    why[bid]=@"غير مصنّف";
     return @"Others";
 }
-static NSDictionary *namesMap(void){
+static NSDictionary *namesMap(NSMutableDictionary *genres){
     NSMutableDictionary *map=dict();
+    NSDictionary *keys=resource(@"Genres");
     @try{
         Class cls=NSClassFromString(@"LSApplicationWorkspace");
         if(cls)for(id proxy in [[cls defaultWorkspace] allApplications]){
-            NSString *bid=[proxy bundleIdentifier],*name=[proxy localizedName];
-            if(bid&&name)map[bid]=name;
+            @try{
+                NSString *bid=[proxy bundleIdentifier],*name=[proxy localizedName];
+                if(!bid)continue;
+                if(name)map[bid]=name;
+                id genre=[proxy valueForKey:@"genreID"];
+                if(genre&&keys[[genre description]])genres[bid]=keys[[genre description]];
+            }@catch(id ex){}
         }
     }@catch(id err){}
     return map;
 }
-static id plan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutableArray *stats){
+static NSArray *pack(NSArray *items){
+    NSMutableArray *result=arr();
+    for(id bid in items){
+        if(![result count]||[[result lastObject] count]==9)[result addObject:arr()];
+        [[result lastObject] addObject:bid];
+    }
+    return result;
+}
+static NSString *detailLine(NSString *bid,NSDictionary *names,NSDictionary *why,NSDictionary *origin){
+    return fmt(@"%@ • %@\n%@",names[bid]?:bid,origin[bid]?:@"الشاشة",why[bid]?:@"");
+}
+static id buildPlan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutableArray *stats,BOOL fixture){
     NSArray *rules=[NSArray arrayWithContentsOfFile:[[NSBundle mainBundle] pathForResource:@"Rules" ofType:@"plist"]];
     if(![rules count])return nil;
-    NSDictionary *names=namesMap();
+    NSDictionary *ids=resource(@"Identifiers");
+    if(![ids[@"com.apple.mobilemail"] isEqual:@"Apple"])return nil;
+    NSMutableDictionary *genres=dict(),*why=dict(),*origin=dict(),*active=[managed mutableCopy];
+    NSDictionary *names=fixture?@{@"com.apple.mobilemail":@"البريد",@"com.google.Gmail":@"Mail"}:namesMap(genres);
+    NSMutableArray *retained=arr();
+    U corrected=0,unknown=0,untracked=0;
     NSMutableArray *pages=arr(),*slots=arr(),*categories=arr();
     NSMutableDictionary *groups=dict(),*used=dict();
     NSMutableArray *lockedPages=arr(); id hole=[NSObject new]; U kept=0,locked=0,total=0;
     for(NSArray *page in state[@"iconLists"]){
+        NSMutableArray *protectedRow=arr();[retained addObject:protectedRow];
         BOOL frozen=special(page);
         if(frozen)locked++;
         NSMutableArray *dest=arr();[pages addObject:dest];if(frozen)[lockedPages addObject:dest];
@@ -207,9 +255,32 @@ static id plan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutableArra
                 kept++;
                 NSString *label=x[@"displayName"]?:x[@"defaultDisplayName"];
                 if(is(label,NSString))used[[label lowercaseString]]=@1;
+                NSArray *members=contents(x);
+                if(is(label,NSString)&&categoryTitle(label,@"Others")&&![members isEqual:managed[label]])untracked++;
+                if(!frozen&&is(label,NSString)&&[members count]&&[members isEqual:managed[label]]&&!categoryTitle(label,@"Apple")){
+                    NSMutableArray *rest=arr();
+                    BOOL other=categoryTitle(label,@"Others");
+                    for(NSString *bid in members){
+                        NSString *cat=classify(bid,names[bid],rules,ids,genres,why);
+                        BOOL exact=ids[bid]!=nil;
+                        BOOL reliable=exact||genres[bid]!=nil||[bid hasPrefix:@"sa.gov."];
+                        if(!categoryTitle(label,cat)&&((other&&reliable&&![cat isEqual:@"Others"])||[cat isEqual:@"Apple"])){
+                            if(!groups[cat]){groups[cat]=arr();[categories addObject:cat];}
+                            [groups[cat] addObject:bid];origin[bid]=label;corrected++;
+                        }else{
+                            [rest addObject:bid];if(other)unknown++;
+                        }
+                    }
+                    if([rest count]!=[members count]){
+                        if(![rest count])continue;
+                        NSMutableDictionary *shorter=[x mutableCopy];shorter[@"iconLists"]=pack(rest);
+                        active[label]=rest;
+                        [dest addObject:shorter];[protectedRow addObject:shorter];continue;
+                    }
+                }
             }
-            if(frozen||!app(x)){[dest addObject:x];continue;}
-            NSString *cat=classify(x,names[x]?:x,rules);
+            if(frozen||!app(x)){[dest addObject:x];[protectedRow addObject:x];continue;}
+            NSString *cat=classify(x,names[x],rules,ids,genres,why);
             if(!groups[cat]){groups[cat]=arr();[categories addObject:cat];}
             [groups[cat] addObject:x];total++;
             [slots addObject:@[dest,@([dest count])]];[dest addObject:hole];
@@ -225,15 +296,10 @@ static id plan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutableArra
             for(U n=0;n<[dest count]&&i<[items count];n++){
                 id existing=dest[n];
                 NSString *title=folderTitle(existing);
-                if(!title||!managed[title])continue;
-                BOOL matches=[title isEqual:cat];
-                if(!matches){
-                    I k=[[[title componentsSeparatedByString:@" "] lastObject] integerValue];
-                    matches=k>=2&&[title isEqual:fmt(@"%@ %ld",cat,k)];
-                }
-                if(!matches)continue;
+                if(!title||!categoryTitle(title,cat))continue;
                 NSArray *members=contents(existing);
-                if(![members isEqual:managed[title]]||[members count]>=36)continue;
+                BOOL apple=[cat isEqual:@"Apple"]&&([clean(title) isEqual:@"apple"]||[clean(title) isEqual:@"apple"]||[title isEqual:@"آبل"]);
+                if(!members||(!apple&&![members isEqual:active[title]])||[members count]>=36)continue;
                 NSMutableArray *inner=arr(),*labels=arr();
                 for(NSArray *page in existing[@"iconLists"])[inner addObject:[page mutableCopy]];
                 U count=[members count];
@@ -242,12 +308,12 @@ static id plan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutableArra
                     if(![inner count]||[[inner lastObject] count]>=9)[inner addObject:arr()];
                     if([inner count]>4)break;
                     NSString *bid=items[i++];count++;
-                    [[inner lastObject] addObject:bid];[labels addObject:names[bid]?:bid];
+                    [[inner lastObject] addObject:bid];[labels addObject:detailLine(bid,names,why,origin)];
                 }
                 if(![labels count])continue;
                 NSMutableDictionary *d=[existing mutableCopy];d[@"iconLists"]=inner;
                 dest[n]=d;
-                [rows addObject:@[fmt(@"%@  +%lu",title,[labels count]),[labels componentsJoinedByString:@"  ·  "]]];
+                [rows addObject:@[fmt(@"%@  +%lu",title,[labels count]),[labels componentsJoinedByString:@"\n\n"]]];
             }
         }
         for(;i<[items count];){
@@ -259,11 +325,20 @@ static id plan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutableArra
             U take=[items count]-i;if(take>36)take=take==37?35:36;
             for(U j=0;j<take;j++){
                 if(j%9==0)[inner addObject:arr()];
-                NSString *bid=items[i++];[[inner lastObject] addObject:bid];[labels addObject:names[bid]?:bid];
+                NSString *bid=items[i++];[[inner lastObject] addObject:bid];[labels addObject:detailLine(bid,names,why,origin)];
+            }
+            if(pos==[slots count]){
+                NSMutableArray *space=nil;
+                for(NSMutableArray *row in pages)if([row count]<24&&![lockedPages containsObject:row]){space=row;break;}
+                if(!space){
+                    if([pages count]>=15)return nil;
+                    space=arr();[pages addObject:space];
+                }
+                [slots addObject:@[space,@([space count])]];[space addObject:hole];
             }
             NSArray *slot=slots[pos++];NSMutableArray *target=slot[0];
             target[[slot[1] unsignedLongValue]]=@{@"listType":@"folder",@"displayName":title,@"iconLists":inner};
-            [rows addObject:@[title,[labels componentsJoinedByString:@"  ·  "]]];
+            [rows addObject:@[title,[labels componentsJoinedByString:@"\n\n"]]];
         }
     }
     NSMutableArray *out=arr();
@@ -274,11 +349,31 @@ static id plan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutableArra
     }
     while([out count]>1&&![[out lastObject] count])[out removeLastObject];
     NSMutableDictionary *result=[state mutableCopy];result[@"iconLists"]=out;
-    [stats addObject:fmt(@"0.3.4 • %lu تطبيقًا خارج المجلدات • %lu مجلدًا محفوظًا\n%lu صفحة محمية بالكامل • %lu صفحة أصلية",total,kept,locked,[state[@"iconLists"] count])];
+    [stats addObject:fmt(@"0.4.0 • %lu تطبيقًا خارج المجلدات • %lu مجلدًا محفوظًا\n%lu صفحة محمية بالكامل • %lu صفحة أصلية",total,kept,locked,[state[@"iconLists"] count])];
     for(NSArray *page in out)for(id x in page)if(app(x)&&!special(page))return nil;
+    NSMutableDictionary *guard=[state mutableCopy];guard[@"iconLists"]=retained;
+    if(mismatch(state,result)||protectedFolders(guard,result))return nil;
+    if(untracked)[stats addObject:fmt(@"%lu مجلدات Others دون سجل مطابق، لم تُعدّل",untracked)];
+    [stats addObject:fmt(@"%lu تصحيحًا من المجلدات • %lu متبقيًا في Others التابعة للأداة",corrected,unknown)];
     return result;
 }
 // Device-side regression check using only in-memory fixtures.
+static id plan(id state,NSDictionary *managed,NSMutableArray *rows,NSMutableArray *stats){
+    return buildPlan(state,managed,rows,stats,NO);
+}
+static BOOL mailFixture(void){
+    NSString *mail=@"com.apple.mobilemail",*gmail=@"com.google.Gmail",*unknown=@"example.mobilemail";
+    id apple=@{@"listType":@"folder",@"displayName":@"Apple ",@"iconLists":@[@[@"com.apple.Health"]]};
+    id other=@{@"listType":@"folder",@"displayName":@"Others 6",@"iconLists":@[@[mail,gmail,unknown]]};
+    id personal=@{@"listType":@"folder",@"displayName":@"Personal",@"iconLists":@[@[@"com.apple.camera"]]};
+    id src=@{@"buttonBar":@[@"com.apple.mobilephone"],@"iconLists":@[@[apple,other,personal]]};
+    id dst=buildPlan(src,@{@"Others 6":@[mail,gmail,unknown]},arr(),arr(),YES);
+    if(!dst||mismatch(src,decode(encode(dst))))return NO;
+    NSArray *row=dst[@"iconLists"][0];
+    if([row count]!=4)return NO;
+    return [contents(row[0]) isEqual:@[@"com.apple.Health",mail]]&&[contents(row[1]) isEqual:@[unknown]]
+        &&[row[2] isEqual:personal]&&[folderTitle(row[3]) isEqual:@"Work"]&&[contents(row[3]) isEqual:@[gmail]];
+}
 static BOOL verifyPlanner(void){
     NSArray *old=@[@"a",@"b"];
     id f=@{@"listType":@"folder",@"displayName":@"Games",@"iconLists":@[old]};
@@ -292,16 +387,34 @@ static BOOL verifyPlanner(void){
 static NSString *directory(NSString *path){
     return join([[path stringByDeletingLastPathComponent] stringByDeletingLastPathComponent],@"RaMRange");
 }
+static BOOL canUndo(NSString *p,id original,id current){
+    if(mismatch(original,current))return NO;
+    id receipt=decode([NSData dataWithContentsOfFile:join(directory(p),@"ReviewReceipt.plist")]);
+    if(is(receipt,NSDictionary)&&[receipt[@"before"] isEqual:original]&&[receipt[@"after"] isEqual:current])return YES;
+    return !checkSort(original,current);
+}
 static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo,BOOL *verified){
     if(!path||![path isEqual:locate(nil)]||getuid()!=501||![[[UIDevice currentDevice] systemVersion] hasPrefix:@"15."])return @"تعذر التحقق من مسار النظام أو حساب الجهاز.";
     id prior=decode(old),proposed=decode(next);
-    NSString *reason=undo?checkSort(proposed,prior):checkSort(prior,proposed);
+    NSString *reason=mismatch(prior,proposed);
+    if(!reason&&!undo){
+        NSString *base=directory(path);
+        id saved=decode([NSData dataWithContentsOfFile:join(base,@"BeforeArrange.plist")]);
+        NSDictionary *managed=ownership(prior,saved,decode([NSData dataWithContentsOfFile:join(base,@"Managed.plist")]));
+        if(![plan(prior,managed,arr(),arr()) isEqual:proposed])return @"V12 • تغيّرت التصنيفات. أعد المعاينة.";
+    }
+    if(!reason&&undo&&!canUndo(path,proposed,prior))return @"تعذر تأكيد نسخة الاسترجاع.";
     if(reason)return reason;
     NSString *dir=directory(path);
     if(![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:@{@"NSFilePosixPermissions":@0700} error:nil])return @"تعذر إنشاء مجلد النسخ.";
     NSString *file=join(dir,fmt(@"%.0f-%@.plist",[[NSDate date] timeIntervalSince1970],[[NSUUID UUID] UUIDString]));
     if(![old writeToFile:file options:1 error:nil]||![old isEqual:[NSData dataWithContentsOfFile:file]])return @"فشل التحقق من النسخة الاحتياطية. لم يتغير الترتيب.";
     if(![old isEqual:[NSData dataWithContentsOfFile:path]])return @"تغيّر الترتيب بعد المعاينة. أعد الفحص.";
+    if(!undo){
+        NSString *receiptPath=join(dir,@"ReviewReceipt.plist");
+        NSData *receipt=encode(@{@"before":prior,@"after":proposed});
+        if(![receipt writeToFile:receiptPath options:1 error:nil]||![receipt isEqual:[NSData dataWithContentsOfFile:receiptPath]])return @"تعذر تثبيت سجل الاسترجاع.";
+    }
     NSString *indexPath=join(dir,@"Managed.plist");
     NSString *marker=join(dir,@"BeforeArrange.plist");
     NSData *previous=[NSData dataWithContentsOfFile:marker];
@@ -349,7 +462,7 @@ static BOOL busy;
 }
 -(void)viewDidLoad{
     [super viewDidLoad];[self setTitle:@"RaMRange"];
-    status=@"اضغط هنا لمعاينة التطبيقات • 0.3.4";
+    status=@"اضغط هنا لمعاينة التطبيقات • 0.4.0";
     rows=arr();
     [self refreshLayout];
 }
@@ -371,22 +484,23 @@ static BOOL busy;
                 if(!p)message=fmt(@"تعذر الوصول إلى الترتيب • حساب %u\n%@",getuid(),[report componentsJoinedByString:@"\n"]);
                 else if(!raw)message=fmt(@"تعذرت قراءة %@\n%@ (%ld)",p,[readError localizedDescription],(long)[readError code]);
                 current=decode(raw);
-                if(valid(current)&&!verifyPlanner())message=@"V11 • تعذر التحقق من إلحاق التطبيقات";
+                if(valid(current)&&!mailFixture())message=@"V13 • فشل اختبار البريد. تم إيقاف الحفظ.";
+                else if(valid(current)&&!verifyPlanner())message=@"V11 • تعذر التحقق من إلحاق التطبيقات";
                 else if(valid(current)){
                     NSData *saved=[NSData dataWithContentsOfFile:join(directory(p),@"BeforeArrange.plist")];
                     NSDictionary *managed=ownership(current,decode(saved),decode([NSData dataWithContentsOfFile:join(directory(p),@"Managed.plist")]));
                     id next=plan(current,managed,preview,summary);
-                    message=[summary firstObject]?:@"تعذرت المعاينة.";
+                    message=[summary count]?[summary componentsJoinedByString:@"\n"]:@"تعذرت المعاينة.";
                     if(next&&[preview count]&&![next isEqual:current]){
                         NSData *candidate=encode(next);
                         id restored=decode(candidate);
-                        NSString *reason=checkSort(current,restored);
+                        NSString *reason=mismatch(current,restored);
                         if(!reason&&![restored isEqual:next])reason=@"V10 • المعاينة تختلف عن الملف";
                         if(reason)message=fmt(@"%@\n%@",message,reason);
                         else {proposal=candidate;message=fmt(@"%@\nتم التحقق من ملف الترتيب • %lu مجلدًا جديدًا أو محدّثًا",message,[preview count]);}
                     }
                     if(!next)message=@"تعذر التحقق من محتويات الشاشة. أوقفنا الحفظ.";
-                    if(saved&&![decode(saved) isEqual:current]&&!checkSort(decode(saved),current))backup=saved;
+                    if(saved&&![decode(saved) isEqual:current]&&canUndo(p,decode(saved),current))backup=saved;
                 }else if(raw)message=fmt(@"قُرئ الملف لكن بنيته غير مدعومة • %lu بايت",(unsigned long)[raw length]);
             }@catch(id ex){message=@"تعذر تحليل الشاشة بأمان.";proposal=nil;}
             dispatch_async(dispatch_get_main_queue(),^{
@@ -398,14 +512,14 @@ static BOOL busy;
 }
 -(I)numberOfSectionsInTableView:(UITableView*)t{return [rows count]?2:1;}
 -(I)tableView:(UITableView*)t numberOfRowsInSection:(I)s{return s?[rows count]:3;}
--(NSString*)tableView:(UITableView*)t titleForHeaderInSection:(I)s{return s?@"إضافات المجلدات":@"الشاشة الرئيسية";}
+-(NSString*)tableView:(UITableView*)t titleForHeaderInSection:(I)s{return s?@"المجلد المقترح • التطبيق ومصدره وسبب الاختيار":@"الشاشة الرئيسية";}
 -(NSString*)tableView:(UITableView*)t titleForFooterInSection:(I)s{
-    return s?nil:@"تضاف التطبيقات المتفرقة إلى مجلدات RaMRange فقط. تبقى محتويات مجلداتك الأصلية محفوظة. قد تتغيّر أماكنها عند سد الفراغات. تبقى صفحات الويدجت والعناصر الخاصة دون فرز. لا يتغير الـ Dock.";
+    return s?nil:@"نراجع مجلدات RaMRange ونضيف تطبيقات Apple إلى نهاية مجلد Apple. لا ننقل شيئًا من مجلداتك الخاصة. قد تتغيّر أماكنها عند سد الفراغات. تبقى صفحات الويدجت والعناصر الخاصة دون فرز. لا يتغير الـ Dock.";
 }
 -(UITableViewCell*)tableView:(UITableView*)t cellForRowAtIndexPath:(NSIndexPath*)idx{
     UITableViewCell *c=[[UITableViewCell alloc] initWithStyle:3 reuseIdentifier:nil];
     U i=[idx row];BOOL detail=[idx section]!=0;
-    NSArray *titles=@[@"فحص ومعاينة",@"ترتيب التطبيقات",@"استرجاع الترتيب السابق"];
+    NSArray *titles=@[@"فحص ومعاينة",@"تطبيق التصنيفات",@"استرجاع الترتيب السابق"];
     NSArray *sub=@[status?:@"",after?@"نسخة احتياطية تلقائية قبل الحفظ":@"لا يوجد ترتيب جاهز للحفظ",undoData?@"العودة لما قبل آخر ترتيب":@"لا توجد نسخة متوافقة من الواجهة"];
     [[c textLabel] setText:detail?rows[i][0]:titles[i]];
     [[c detailTextLabel] setText:detail?rows[i][1]:sub[i]];
@@ -419,7 +533,7 @@ static BOOL busy;
     [t deselectRowAtIndexPath:idx animated:YES];if(busy||[idx section])return;
     if(![idx row]){[self refreshLayout];return;}
     BOOL undo=[idx row]==2;NSData *next=undo?undoData:after;if(!next)return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:undo?@"استرجاع الترتيب؟":@"حفظ الترتيب الجديد؟" message:@"نسخة تجريبية. سيُحفظ ترتيبك الحالي أولًا. قد يعيد النظام ضبط الشاشة أو يتجاهل التعديل. انتظر رسالة نجاح الحفظ قبل تنفيذ Respring." preferredStyle:1];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:undo?@"استرجاع الترتيب؟":@"اعتماد التصنيفات المعروضة؟" message:@"تأكد من المجلدات المقترحة قبل المتابعة. سيُحفظ ترتيبك الحالي أولًا. قد يعيد النظام ضبط الشاشة أو يتجاهل التعديل. انتظر رسالة نجاح الحفظ قبل تنفيذ Respring." preferredStyle:1];
     [a addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:1 handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:undo?@"استرجاع":@"حفظ وترتيب" style:0 handler:^(UIAlertAction *action){
         BOOL verified=NO;

@@ -40,3 +40,8 @@ for i in range(struct.unpack_from('<I',b,16)[0]):
     o+=n
 assert b'RRAppDelegate\0' in b and b'RRHomeController\0' in b
 print('Verified page alignment, default stack and app classes')
+known=plistlib.loads((base/'Identifiers.plist').read_bytes())
+assert len([x for x in known.values() if x=='Apple'])==72
+for bid,destination in [('com.apple.mobilemail','Apple'),('com.apple.camera','Apple'),('com.apple.mobilenotes','Apple'),('com.apple.DocumentsApp','Apple'),('com.google.Gmail','Work'),('com.microsoft.Office.Outlook','Work'),('example.mobilemail',None),('com.apple.mobilemail.copy',None)]:
+    assert known.get(bid)==destination
+print('Verified exact bundle mappings including localized Mail, Gmail, Outlook and lookalikes.')
