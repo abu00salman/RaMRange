@@ -1,0 +1,15 @@
+// Multiset equality with an explicit value comparator. Each occurrence matches once.
+static int rrEqualItems(unsigned long n, unsigned long m, void *left,void *right,int (*same)(void *,void *,unsigned long, unsigned long)) {
+    if(n!=m)return 0;
+    if(!n)return 1;
+    unsigned char *used=calloc(m,1);
+    if(!used)return 0;
+    int ok=1;
+    for(unsigned long i=0;i<n;i++){
+        unsigned long j=0;
+        for(;j<m;j++)if(!used[j]&&same(left,right,i,j)){used[j]=1;break;}
+        if(j==m){ok=0;break;}
+    }
+    free(used);
+    return ok;
+}

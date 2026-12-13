@@ -76,16 +76,42 @@ static BOOL flatten(NSArray *pages,NSMutableArray *list){
     }
     return YES;
 }
-static BOOL compatible(id a,id b){
-    if(!valid(a)||!valid(b))return NO;
-    NSMutableDictionary *m=[a mutableCopy];m[@"iconLists"]=b[@"iconLists"];
-    if(![m isEqual:b])return NO;
+#include <stdlib.h>
+#include "Match.h"
+static int sameValue(void *x,void *y,U i,U j){
+    NSArray *left=(__bridge NSArray*)x,*right=(__bridge NSArray*)y;
+    return [left[i] isEqual:right[j]];
+}
+static NSString *mismatch(id a,id b){
+    if(!valid(a)||!valid(b))return @"V1 • بنية الصفحات غير صالحة";
+    if(![a[@"buttonBar"] isEqual:b[@"buttonBar"]])return @"V2 • اختلاف الشريط السفلي";
+    NSMutableDictionary *left=[a mutableCopy],*right=[b mutableCopy];
+    [left removeObjectForKey:@"iconLists"];[right removeObjectForKey:@"iconLists"];
+    if(![left isEqual:right])return @"V3 • اختلاف بيانات الشاشة";
     NSMutableArray *x=arr(),*y=arr();
-    if(!flatten(a[@"iconLists"],x)||!flatten(b[@"iconLists"],y)||[x count]!=[y count])return NO;
-    NSMutableDictionary *counts=dict();
-    for(id item in x){id k=encode(@[item]);if(!k)return NO; counts[k]=@([counts[k] unsignedLongValue]+1UL);}
-    for(id item in y){id k=encode(@[item]);if(!k||![counts[k] unsignedLongValue])return NO; counts[k]=@([counts[k] unsignedLongValue]-1UL);}
-    return YES;
+    if(!flatten(a[@"iconLists"],x)||!flatten(b[@"iconLists"],y))return @"V4 • مجلد غير مدعوم";
+    if([x count]!=[y count])return fmt(@"V5 • عدد العناصر %lu مقابل %lu",[x count],[y count]);
+    if(!rrEqualItems([x count],[y count],(__bridge void*)x,(__bridge void*)y,sameValue))
+        return @"V6 • اختلاف محتوى الأيقونات أو تكرارها";
+    return nil;
+}
+static NSString *checkSort(id original,id sorted){
+    NSString *reason=mismatch(original,sorted);
+    if(reason)return reason;
+    NSArray *src=original[@"iconLists"],*dst=sorted[@"iconLists"];
+    for(U i=0;i<[src count];i++){
+        NSArray *page=src[i];
+        if(special(page)&&(i>=[dst count]||![page isEqual:dst[i]]))return @"V7 • تغيّرت صفحة محمية";
+        U cursor=0;
+        for(id x in page)if(folder(x)){
+            if(i>=[dst count])return @"V8 • صفحة مجلد مفقودة";
+            NSArray *row=dst[i];
+            while(cursor<[row count]&&![x isEqual:row[cursor]])cursor++;
+            if(cursor==[row count])return @"V9 • تغيّر مجلد سابق";
+            cursor++;
+        }
+    }
+    return nil;
 }
 static NSString *clean(NSString *s){
     s=[s lowercaseString];
@@ -162,14 +188,16 @@ static id plan(id state,NSMutableArray *rows,NSMutableArray *stats){
     while([out count]>1&&![[out lastObject] count])[out removeLastObject];
     NSMutableDictionary *result=[state mutableCopy];result[@"iconLists"]=out;
     [stats addObject:fmt(@"%lu تطبيقًا خارج المجلدات • %lu مجلدًا محفوظًا\n%lu صفحة محمية بالكامل • %lu صفحة أصلية",total,kept,locked,[state[@"iconLists"] count])];
-    return compatible(state,result)?result:nil;
+    return result;
 }
 static NSString *directory(NSString *path){
     return join([[path stringByDeletingLastPathComponent] stringByDeletingLastPathComponent],@"RaMRange");
 }
 static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
     if(!path||![path isEqual:locate(nil)]||getuid()!=501||![[[UIDevice currentDevice] systemVersion] hasPrefix:@"15."])return @"تعذر التحقق من مسار النظام أو حساب الجهاز.";
-    if(!compatible(decode(old),decode(next)))return @"تغيّرت الأيقونات أو بيانات الشاشة. أعد الفحص.";
+    id prior=decode(old),proposed=decode(next);
+    NSString *reason=undo?checkSort(proposed,prior):checkSort(prior,proposed);
+    if(reason)return reason;
     NSString *dir=directory(path);
     if(![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:@{@"NSFilePosixPermissions":@0700} error:nil])return @"تعذر إنشاء مجلد النسخ.";
     NSString *file=join(dir,fmt(@"%.0f-%@.plist",[[NSDate date] timeIntervalSince1970],[[NSUUID UUID] UUIDString]));
@@ -183,7 +211,7 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
         return @"تعذر تعديل الملف. أعد الفحص.";
     }
     if(![next isEqual:[NSData dataWithContentsOfFile:path]])return @"لم يثبت التعديل. تحقق من الشاشة.";
-    return @"تم حفظ الملف والتحقق منه. نفّذ Respring من أداة الجيلبريك ثم افحص الشاشة.";
+    return @"تم حفظ الملف والتحقق منه. نفّذ Respring الآن ثم افحص الشاشة.";
 }
 // Single-window application. Avoid depending on UIKit superclass ivar offsets.
 static NSString *status,*path;
@@ -195,7 +223,7 @@ static BOOL busy;
 @implementation RRHomeController
 -(void)viewDidLoad{
     [super viewDidLoad];[self setTitle:@"RaMRange"];
-    status=@"اضغط هنا لمعاينة التطبيقات • 0.3.2";
+    status=@"اضغط هنا لمعاينة التطبيقات • 0.3.3";
     rows=arr();
 }
 -(void)refreshLayout{
@@ -219,10 +247,17 @@ static BOOL busy;
                 if(valid(current)){
                     id next=plan(current,preview,summary);
                     message=[summary firstObject]?:@"تعذرت المعاينة.";
-                    if(next&&[preview count]&&![next isEqual:current])proposal=encode(next);
+                    if(next&&[preview count]&&![next isEqual:current]){
+                        NSData *candidate=encode(next);
+                        id restored=decode(candidate);
+                        NSString *reason=checkSort(current,restored);
+                        if(!reason&&![restored isEqual:next])reason=@"V10 • المعاينة تختلف عن الملف";
+                        if(reason)message=fmt(@"%@\n%@",message,reason);
+                        else {proposal=candidate;message=fmt(@"%@\nتم التحقق من ملف الترتيب • %lu مجلدًا جديدًا",message,[preview count]);}
+                    }
                     if(!next)message=@"تعذر التحقق من محتويات الشاشة. أوقفنا الحفظ.";
                     NSData *saved=[NSData dataWithContentsOfFile:join(directory(p),@"BeforeArrange.plist")];
-                    if(saved&&![decode(saved) isEqual:current]&&compatible(current,decode(saved)))backup=saved;
+                    if(saved&&![decode(saved) isEqual:current]&&!checkSort(decode(saved),current))backup=saved;
                 }else if(raw)message=fmt(@"قُرئ الملف لكن بنيته غير مدعومة • %lu بايت",(unsigned long)[raw length]);
             }@catch(id ex){message=@"تعذر تحليل الشاشة بأمان.";proposal=nil;}
             dispatch_async(dispatch_get_main_queue(),^{
@@ -255,7 +290,7 @@ static BOOL busy;
     [t deselectRowAtIndexPath:idx animated:YES];if(busy||[idx section])return;
     if(![idx row]){[self refreshLayout];return;}
     BOOL undo=[idx row]==2;NSData *next=undo?undoData:after;if(!next)return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:undo?@"استرجاع الترتيب؟":@"حفظ الترتيب الجديد؟" message:@"نسخة تجريبية. سيُحفظ ترتيبك الحالي أولًا. قد يعيد النظام ضبط الشاشة أو يتجاهل التعديل. يلزم Respring يدوي." preferredStyle:1];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:undo?@"استرجاع الترتيب؟":@"حفظ الترتيب الجديد؟" message:@"نسخة تجريبية. سيُحفظ ترتيبك الحالي أولًا. قد يعيد النظام ضبط الشاشة أو يتجاهل التعديل. انتظر رسالة نجاح الحفظ قبل تنفيذ Respring." preferredStyle:1];
     [a addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:1 handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:undo?@"استرجاع":@"حفظ وترتيب" style:0 handler:^(UIAlertAction *action){
         NSString *msg=writeLayout(path,before,next,undo);
