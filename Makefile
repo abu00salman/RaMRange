@@ -8,6 +8,6 @@ build: test
 	python3 native/adhoc.py $(APP)/RaMRange
 	python3 native/verify.py
 	chmod 755 mobile/DEBIAN/postinst mobile/DEBIAN/prerm $(APP)/RaMRange
-	dpkg-deb --root-owner-group -Zxz --build mobile RaMRange_0.3.0-alpha1_iphoneos-arm64e.deb
+	dpkg-deb --root-owner-group -Zxz --build mobile RaMRange_0.3.1-alpha1_iphoneos-arm64e.deb
 test:
 	python3 test.py

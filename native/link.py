@@ -11,7 +11,8 @@ for symbol in obj.symbols:
     k=symbol.name
     if symbol.value or not k.startswith('_'):continue
     if '$_UI' in k or k=='_UIApplicationMain':lib='UIKit'
-    elif k.startswith('___CF'):lib='CoreFoundation'
+    elif k.endswith('$_NSObject'):lib='objc'
+    elif k.startswith('___CF') or k=='___NSArray0__' or k.split('$_')[-1] in {'NSArray','NSData','NSDate','NSDictionary','NSMutableArray','NSMutableDictionary'}:lib='CoreFoundation'
     elif '$_NS' in k or k in ['_NSClassFromString','___NSArray0__']:lib='Foundation'
     elif 'objc' in k or k=='_OBJC_EHTYPE_id':lib='objc'
     else:lib='System'
@@ -26,6 +27,6 @@ exports:
     symbols: [ %s ]
 ...
 """%(path,', '.join(sorted(set(symbols[lib])))))
-subprocess.run([sys.argv[1],'cc','-target','aarch64-ios.15.0','-nostdlib','gui.o','-L'+str(s),*['-l'+n for n in libs],'-o',sys.argv[2]],check=True)
+subprocess.run([sys.argv[1],'cc','-target','aarch64-ios.15.0','-nostdlib','-Wl,-headerpad,0x1000','gui.o','-L'+str(s),*['-l'+n for n in libs],'-o',sys.argv[2]],check=True)
 b=lief.parse(sys.argv[2])
 print(b.build_version,[l.name for l in b.libraries])

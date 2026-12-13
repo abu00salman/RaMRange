@@ -6,7 +6,7 @@ typedef struct{double x,y,w,h;} CGRect;
 #define NO 0
 @class NSString, NSArray, NSDictionary, NSData, NSError, NSIndexPath, UIColor, UIImage;
 @protocol UIApplicationDelegate @end
-__attribute__((objc_root_class)) @interface NSObject
+__attribute__((objc_root_class)) @interface NSObject { Class isa; }
 +(id)alloc; +(instancetype)new; +(Class)class; -(id)init; -(BOOL)isKindOfClass:(Class)c; -(BOOL)isEqual:(id)o; -(id)mutableCopy; -(id)copy; -(id)description;
 -(U)countByEnumeratingWithState:(void*)s objects:(id __unsafe_unretained*)o count:(U)c;
 @end

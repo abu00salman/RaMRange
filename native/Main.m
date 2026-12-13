@@ -170,26 +170,33 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
     if(![next isEqual:[NSData dataWithContentsOfFile:path]])return @"لم يثبت التعديل. تحقق من الشاشة.";
     return @"تم حفظ الملف والتحقق منه. نفّذ Respring من أداة الجيلبريك ثم افحص الشاشة.";
 }
-@interface Home:UITableViewController {
-    NSString *status,*path; NSData *before,*after,*undoData;
-    NSArray *rows; BOOL busy;
-}
+// Single-window application. Avoid depending on UIKit superclass ivar offsets.
+static NSString *status,*path;
+static NSData *before,*after,*undoData;
+static NSArray *rows;
+static BOOL busy;
+@interface RRHomeController:UITableViewController
 @end
-@implementation Home
+@implementation RRHomeController
 -(void)viewDidLoad{
-    [super viewDidLoad];[self setTitle:@"RaMRange"];[self refreshLayout];
+    [super viewDidLoad];[self setTitle:@"RaMRange"];
+    status=@"اضغط هنا لمعاينة التطبيقات • 0.3.1";
+    rows=arr();
 }
 -(void)refreshLayout{
     if(busy)return;
-    busy=YES;status=@"جارٍ فحص الشاشة…";rows=@[];before=nil;after=nil;undoData=nil;
+    busy=YES;status=@"جارٍ فحص الشاشة…";rows=arr();before=nil;after=nil;undoData=nil;
     [[self tableView] reloadData];
     dispatch_async(dispatch_get_global_queue(0,0),^{
         @autoreleasepool{
-            NSString *p=locate(); NSData *raw=p?[NSData dataWithContentsOfFile:p]:nil;
-            id current=decode(raw); NSMutableArray *preview=arr(),*summary=arr();
+            NSString *p=nil; NSData *raw=nil;
+            id current=nil; NSMutableArray *preview=arr(),*summary=arr();
             NSString *message=@"تعذر تحديد ملف واحد لترتيب الشاشة. لم يتم تعديل أي شيء.";
             NSData *proposal=nil,*backup=nil;
             @try{
+                p=locate();
+                raw=p?[NSData dataWithContentsOfFile:p]:nil;
+                current=decode(raw);
                 if(valid(current)){
                     id next=plan(current,preview,summary);
                     message=[summary firstObject]?:@"تعذرت المعاينة.";
@@ -200,8 +207,8 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
                 }else if(raw)message=@"تنسيق ترتيب الشاشة غير مدعوم.";
             }@catch(id ex){message=@"تعذر تحليل الشاشة بأمان.";proposal=nil;}
             dispatch_async(dispatch_get_main_queue(),^{
-                self->busy=NO;self->path=p;self->before=raw;self->after=proposal;self->undoData=backup;
-                self->status=message;self->rows=preview;[[self tableView] reloadData];
+                busy=NO;path=p;before=raw;after=proposal;undoData=backup;
+                status=message;rows=preview;[[self tableView] reloadData];
             });
         }
     });
@@ -232,7 +239,7 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
     UIAlertController *a=[UIAlertController alertControllerWithTitle:undo?@"استرجاع الترتيب؟":@"حفظ الترتيب الجديد؟" message:@"نسخة تجريبية. سيُحفظ ترتيبك الحالي أولًا. قد يعيد النظام ضبط الشاشة أو يتجاهل التعديل. يلزم Respring يدوي." preferredStyle:1];
     [a addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:1 handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:undo?@"استرجاع":@"حفظ وترتيب" style:0 handler:^(UIAlertAction *action){
-        NSString *msg=writeLayout(self->path,self->before,next,undo);
+        NSString *msg=writeLayout(path,before,next,undo);
         [self refreshLayout];
         UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"RaMRange" message:msg preferredStyle:1];
         [alert addAction:[UIAlertAction actionWithTitle:@"تم" style:0 handler:nil]];
@@ -241,14 +248,18 @@ static NSString *writeLayout(NSString *path,NSData *old,NSData *next,BOOL undo){
     [self presentViewController:a animated:YES completion:nil];
 }
 @end
-@interface App:UIResponder<UIApplicationDelegate>
-@property(strong,nonatomic) UIWindow *window;
+@interface RRAppDelegate:UIResponder<UIApplicationDelegate>
+-(UIWindow*)window;
+-(void)setWindow:(UIWindow*)value;
 @end
-@implementation App
+static UIWindow *mainWindow;
+@implementation RRAppDelegate
+-(UIWindow*)window{return mainWindow;}
+-(void)setWindow:(UIWindow*)value{mainWindow=value;}
 -(BOOL)application:(UIApplication*)app didFinishLaunchingWithOptions:(NSDictionary*)opts{
     self.window=[[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
-    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:[[Home alloc] initWithStyle:2]];
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:[[RRHomeController alloc] initWithStyle:2]];
     [[nav navigationBar] setPrefersLargeTitles:YES];[self.window setRootViewController:nav];[self.window makeKeyAndVisible];return YES;
 }
 @end
-int main(int argc,char **argv){@autoreleasepool{return UIApplicationMain(argc,argv,nil,@"App");}}
+int main(int argc,char **argv){@autoreleasepool{return UIApplicationMain(argc,argv,nil,@"RRAppDelegate");}}

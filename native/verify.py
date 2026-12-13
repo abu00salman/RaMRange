@@ -22,3 +22,14 @@ rules=dict(plistlib.loads((base/'Rules.plist').read_bytes()))
 assert 'anb' in rules['Finance'] and 'نفاذ' in rules['Government']
 assert 'python' not in Path('mobile/DEBIAN/control').read_text()
 print('Verified Mach-O target, ad hoc hashes, icons, rules and package dependencies')
+o=32
+for i in range(struct.unpack_from('<I',b,16)[0]):
+    cmd,n=struct.unpack_from('<II',b,o)
+    if cmd==0x19:
+        vm,fo,fs=struct.unpack_from('<QQQ',b,o+32)
+        assert vm%16384==0 and fo%16384==0
+        assert fo+fs<=len(b)
+    if cmd==0x80000028:assert struct.unpack_from('<Q',b,o+16)[0]==0
+    o+=n
+assert b'RRAppDelegate\0' in b and b'RRHomeController\0' in b
+print('Verified page alignment, default stack and app classes')

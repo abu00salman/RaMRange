@@ -9,7 +9,14 @@ assert b[:4]==b'\xcf\xfa\xed\xfe'
 offset=32
 for _ in range(struct.unpack_from('<I',b,16)[0]):
     cmd,size=struct.unpack_from('<II',b,offset)
-    if cmd==0x2a and size==16: spare=offset
+    if cmd==0x80000028: struct.pack_into('<Q',b,offset+16,0)
+    if cmd==0x19 and b[offset+8:offset+14] in (b'__TEXT',b'__DATA'):
+        vm,fo,fs=struct.unpack_from('<QQQ',b,offset+32)
+        assert fs<=vm<=((fs+16383)//16384*16384)
+        aligned=(fs+16383)//16384*16384
+        assert not any(b[fo+fs:fo+aligned])
+        struct.pack_into('<Q',b,offset+32,aligned)
+        struct.pack_into('<Q',b,offset+48,aligned)
     if cmd==0x19 and b[offset+8:offset+18]==b'__LINKEDIT': link=offset
     if cmd==0x19 and b[offset+8:offset+14]==b'__TEXT': textsize=struct.unpack_from('<Q',b,offset+48)[0]
     assert cmd!=0x1d
@@ -20,8 +27,10 @@ count=(start+4095)//4096
 hashoff=88+len(identifier)+32
 cdlen=hashoff+32*count
 length=20+cdlen
-b[spare:offset-16]=b[spare+16:offset]
-struct.pack_into('<4I',b,offset-16,0x1d,16,start,length)
+assert not any(b[offset:offset+16])
+n,sz=struct.unpack_from('<II',b,16)
+struct.pack_into('<II',b,16,n+1,sz+16)
+struct.pack_into('<4I',b,offset,0x1d,16,start,length)
 filesize=start+length-struct.unpack_from('<Q',b,link+40)[0]
 struct.pack_into('<Q',b,link+48,filesize)
 struct.pack_into('<Q',b,link+32,(filesize+16383)//16384*16384)
