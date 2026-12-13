@@ -1,0 +1,5 @@
+*.deb
+gui.o
+native/stubs/
+mobile/Applications/
+__pycache__/

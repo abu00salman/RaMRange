@@ -1,0 +1,24 @@
+import hashlib,struct,plistlib
+from pathlib import Path
+from PIL import Image
+base=Path('mobile/Applications/RaMRange.app')
+info=(base/'Info.plist').read_bytes()
+b=(base/plistlib.loads(info)['CFBundleExecutable']).read_bytes()
+assert b[:4]==bytes.fromhex('cffaedfe')
+assert struct.unpack_from('<I',b,4)[0]==0x100000c
+o=32
+for i in range(struct.unpack_from('<I',b,16)[0]):
+    cmd,n=struct.unpack_from('<II',b,o)
+    if cmd==0x1d:offset,size=struct.unpack_from('<II',b,o+8)
+    if cmd==0x32:assert struct.unpack_from('<II',b,o+8)==(2,15<<16)
+    o+=n
+assert len(b)==offset+size
+cd=b[offset+20:]
+h=struct.unpack_from('>I',cd,16)[0]
+assert cd[h-32:h]==hashlib.sha256(info).digest()
+assert cd[h:]==b''.join(hashlib.sha256(b[:offset][k:k+4096]).digest() for k in range(0,offset,4096))
+for scale in [2,3]:assert Image.open(base/f'Icon60@{scale}x.png').size==(60*scale,)*2
+rules=dict(plistlib.loads((base/'Rules.plist').read_bytes()))
+assert 'anb' in rules['Finance'] and 'نفاذ' in rules['Government']
+assert 'python' not in Path('mobile/DEBIAN/control').read_text()
+print('Verified Mach-O target, ad hoc hashes, icons, rules and package dependencies')

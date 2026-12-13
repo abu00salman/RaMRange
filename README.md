@@ -1,35 +1,24 @@
 # RaMRange
-RaMRange for ios Apps Arrangement 
+RaMRange for iOS Apps Arrangement
 
-**iPhone Home Screen organizer · RootHide · iOS 15 · 0.2.1 alpha**
+## إصدار 0.3.0 التجريبي • RootHide • iPhone iOS 15
 
-أداة تجريبية تعمل محليًا من NewTerm. تستهدف آيفون بشبكة ٤ × ٦. لم تُختبر بعد على جهاز حقيقي. لا تظهر لها أيقونة مستقلة ولا تعمل في الخلفية.
+واجهة عربية مستقلة. بعد تثبيت حزمة DEB عبر Sileo، افتح RaMRange من الشاشة الرئيسية. يفتح التطبيق المعاينة ولا يكتب التغييرات إلا بعد اختيار «ترتيب التطبيقات» وتأكيد الحفظ. لا يحتاج إلى Python أو NewTerm على الآيفون.
 
-## التجربة
-ثبّت Python 3.8 أو أحدث من مصدر متوافق مع RootHide وحزمة DEB عبر Sileo. شغّل بحساب mobile. إذا تعذر تثبيت الاعتماد فلا تتجاوز فحص الحزم.
+- تقتصر المعاينة على التطبيقات خارج المجلدات. تذهب التطبيقات غير المصنفة إلى Others. ينشئ التطبيق مجلدًا مرقمًا عند تكرار الاسم، مع حد 36 تطبيقًا لكل مجلد جديد.
+- تبقى المجلدات القديمة بمحتوياتها وترتيبها النسبي. قد تتغير إحداثياتها عند سد الفراغات. لا يتغير الشريط السفلي. تُستثنى كامل الصفحة التي تحتوي ويدجت أو بنية غير معروفة، بما في ذلك تطبيقاتها المتفرقة.
+- تحفظ الواجهة نسخة قبل الكتابة. زر «استرجاع الترتيب السابق» مخصص لآخر ترتيب حفظته الواجهة عند تطابق الأيقونات والبيانات الأخرى. لا يستورد النسخ القديمة من سطر الأوامر. نفّذ Respring يدويًا بعد الحفظ أو الاسترجاع.
+- لم تُختبر الواجهة على جهاز حقيقي. قد يمنع النظام قراءة الملف أو يتجاهل التعديل أو يعيد ضبط ترتيب الشاشة. احتفظ بنسخة مستقلة قبل التجربة. تُقرأ بيانات التطبيقات محليًا فقط.
 
-| الأمر | الوظيفة |
-|---|---|
-| `ramrange --diagnose` | فحص للقراءة فقط للمسارات العادية ومسارات RootHide. يتوقف عند وجود ملفين مختلفين أو تنسيق غير مدعوم |
-| `ramrange --all` | معاينة إعادة تصنيف كل أيقونات الشاشة بما فيها محتويات المجلدات الخاصة، مع إبقاء الشريط السفلي |
-| `ramrange --all --apply` | فرز شامل بعد تأكيد APPLY. يتحقق من النسخة الاحتياطية قبل تغيير الترتيب |
-| `ramrange --undo` | اكتب UNDO للرجوع لما قبل آخر فرز ناجح بهذا الإصدار. يحفظ ترتيبك الحالي أيضًا. عند اختلاف الأيقونات أو بيانات الشاشة يتوقف |
-| `ramrange --demo` | معاينة بيانات تجريبية |
-| `ramrange` | معاينة ترتيب الشاشة من دون كتابة |
-| `ramrange --apply` | اكتب رقم التطبيق ثم رقم الفئة لتصحيح التصنيف. اضغط Enter للمراجعة النهائية ثم اكتب APPLY للحفظ أو Enter للإلغاء |
-| `ramrange --apply --limit 18` | حد أصغر لكل مجلد. الافتراضي 36 |
-| `ramrange --check` | عرض المجلدات المحفوظة بعد Respring |
-| `ramrange --restore` | اختر رقم النسخة ثم اكتب RESTORE |
+## Development
 
-احتفظ بنسخة احتياطية مستقلة قبل التطبيق. بعد الحفظ أو الاستعادة نفذ Respring يدويًا وتحقق بصريًا. قد يستبدل SpringBoard الملف أو يعيد ضبط ترتيب الشاشة. فحص الملف وحده لا يثبت ظهور الترتيب. الاستعادة التلقائية للملف تتطلب تطابق الأيقونات والبيانات خارج الصفحات. لا تنشر ملف الترتيب أو مخرجاتك الشخصية في Issues.
+The mobile package uses native UIKit and local rules. The Python CLI under pkg is retained as a legacy reference and rule source only. It is excluded from this DEB. Its tests do not execute the UIKit implementation. Native layout persistence, app launch, private metadata availability and icon registration require device testing.
 
-## How it works
+On Linux install Python 3.12, make and dpkg-deb. Run the following inside a virtual environment.
 
-- Reads visible layout entries from `/var/mobile/Library/SpringBoard/IconState.plist`. App Library-only apps are outside scope.
-- Uses local bundle names, IDs, some store genre metadata and Arabic/English rules. Missing metadata or ambiguous names may require manual review. No network requests.
-- Rebuilds pages and moves custom folders together to the front. Recognized folders retain their assignments unless edited. Review is reclassified each run. Dock stays outside the sort. Folder positions and page boundaries can change. Avoid layouts with hidden pages, Focus rules, grid tweaks or widgets. Unrecognized entries abort the operation.
-- Writes a timestamped original under `/var/mobile/Library/RaMRange/`, checks icon multiplicities and unchanged non-page fields, then replaces the file atomically. The live system can still write concurrently. No automatic respring.
-- Requires a readable, writable layout, mobile UID 501 and Python 3 with plistlib. Dependency availability, path handling, the private layout format and respring persistence need device verification.
+```sh
+pip install ziglang==0.13.0 lief==1.0.0 Pillow
+make build ZIG="$(python3 -c 'import ziglang, pathlib; print(pathlib.Path(ziglang.__file__).parent / "zig")')"
+```
 
-## Build and test
-Run `make build` on Linux with Python 3.8+, make and dpkg-deb. The resulting iphoneos-arm64e package contains a Python script. Tests use synthetic data and temporary files. Download the zipped package from the successful GitHub Actions run under Artifacts if available.
+The cross-build uses minimal arm64 declarations and generated linker import stubs. These do not validate runtime symbol availability. The package check verifies the iOS target, signature page hashes, icon dimensions and rule assets.

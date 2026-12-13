@@ -7,7 +7,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: make build
+      - run: pip install ziglang==0.13.0 lief==1.0.0 Pillow
+      - run: make build ZIG="$(python3 -c 'import ziglang, pathlib; print(pathlib.Path(ziglang.__file__).parent / "zig")')"
       - uses: actions/upload-artifact@v4
         with:
           name: RaMRange-RootHide
